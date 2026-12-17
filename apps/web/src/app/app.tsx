@@ -453,7 +453,7 @@ const Surface = ({
    * extra whose failure must leave the official schedule exactly as it is, so they have their own
    * request and their own state. Resolved once, because the origin cannot change while mounted.
    */
-  const gateway = useMemo(() => resolveGateway(), []);
+  const gateway = useMemo(() => resolveGateway().gateway, []);
   const accepted = view.kind === 'live' || view.kind === 'empty' ? view.schedule : null;
   const household = useHouseholdSchedule({
     selection: accepted?.selection ?? null,

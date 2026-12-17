@@ -6,6 +6,7 @@ import {
 } from '@fastify/type-provider-zod';
 import Fastify, { LogController } from 'fastify';
 import type { AppConfig } from './config/env';
+import { registerCors } from './http/cors';
 import { createErrorHandler, createNotFoundHandler } from './http/error-handler';
 import { registerDocs } from './http/openapi';
 import {
@@ -66,6 +67,9 @@ export const buildApp = async (config: AppConfig, options: BuildAppOptions = {})
   app.addHook('onRequest', async (request, reply) => {
     reply.header(REQUEST_ID_HEADER, request.id);
   });
+
+  // Before the routes, so a preflight is answered here rather than reaching the not-found handler.
+  registerCors(app, config.allowedOrigins);
 
   // Built once per instance and decorated rather than kept as module state, so each test app owns its
   // own provider cache and no cached schedule leaks between tests.

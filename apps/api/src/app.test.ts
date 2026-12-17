@@ -54,7 +54,12 @@ const fetchDocument = async (): Promise<OpenApiDocument> => {
 
 describe('buildApp', () => {
   it('does not bind a network port', async () => {
-    const app = await buildApp({ nodeEnv: 'test', logLevel: 'silent', docsEnabled: false });
+    const app = await buildApp({
+      nodeEnv: 'test',
+      logLevel: 'silent',
+      docsEnabled: false,
+      allowedOrigins: [],
+    });
 
     try {
       expect(app.server.listening).toBe(false);
@@ -66,7 +71,12 @@ describe('buildApp', () => {
   it('does not register process signal handlers', async () => {
     const before = SHUTDOWN_SIGNALS.map((signal) => process.listenerCount(signal));
 
-    const app = await buildApp({ nodeEnv: 'test', logLevel: 'silent', docsEnabled: false });
+    const app = await buildApp({
+      nodeEnv: 'test',
+      logLevel: 'silent',
+      docsEnabled: false,
+      allowedOrigins: [],
+    });
 
     try {
       expect(SHUTDOWN_SIGNALS.map((signal) => process.listenerCount(signal))).toEqual(before);

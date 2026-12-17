@@ -142,7 +142,7 @@ const rawSyntaxRejection = (value: string): ApiBaseUrlRejection | undefined => {
   }
 
   const authority = value.slice(schemeEnd + '://'.length);
-  const delimiter = authority.search(/[/?#]/);
+  const delimiter = authority.search(/[/\\?#]/);
 
   if (delimiter === -1) {
     // A bare host, optionally with a port. Credentials contain no delimiter, so `URL` still catches those.
@@ -153,6 +153,19 @@ const rawSyntaxRejection = (value: string): ApiBaseUrlRejection | undefined => {
 
   if (remainder === '/') {
     return undefined;
+  }
+
+  /*
+   * A backslash is a path separator too, for these schemes.
+   *
+   * `https://example.test\path\..` parses to a pathname of exactly `/`, so every parsed-component check
+   * passed and the raw check — which looked only for `/`, `?` and `#` — never saw a delimiter at all. The
+   * value was accepted and normalized to the bare origin, contradicting the documented refusal of a raw
+   * path. Any backslash remainder is reported as the path it is; `https://host` and `https://host/` remain
+   * the only accepted spellings.
+   */
+  if (remainder.includes('\\')) {
+    return 'path_present';
   }
 
   if (remainder.startsWith('?') || remainder.startsWith('/?')) {

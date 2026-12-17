@@ -94,6 +94,13 @@ export interface Snapshot {
 export interface ControllerEnvironment {
   /** `null` when the browser-origin resolver rejected the context: no client is ever constructed. */
   readonly gateway: ScheduleGateway | null;
+  /**
+   * Why there is no gateway, when there is none.
+   *
+   * `untrusted_page_origin` is the page's own context; `invalid_api_url` is this deployment's
+   * configuration. They are told apart because the two need different things said to the reader.
+   */
+  readonly reason?: 'untrusted_page_origin' | 'invalid_api_url';
   readonly clock: Clock;
   readonly timers: TimerApi;
   readonly lifecycle: DocumentLifecycle;
@@ -182,7 +189,12 @@ export class AppController {
     this.#selectionStore = environment.selectionStore ?? noConfirmedSelectionStore();
     this.#state =
       environment.gateway === null
-        ? { mode: 'configuration_error' }
+        ? {
+            mode:
+              environment.reason === 'invalid_api_url'
+                ? 'configuration_error_api_url'
+                : 'configuration_error',
+          }
         : {
             mode: 'selecting',
             cities: { status: 'loading' },

@@ -132,6 +132,11 @@ const de: WebMessages = {
       body: 'Diese Seite läuft in einem Kontext ohne vertrauenswürdigen Ursprung. Öffnen Sie AbfallRadar direkt über eine normale http- oder https-Adresse, um die Abfuhrtermine zu laden.',
       announcement: 'AbfallRadar kann den Dienst von dieser Seite aus nicht sicher erreichen.',
     },
+    configuration_error_api_url: {
+      heading: 'AbfallRadar ist nicht richtig konfiguriert',
+      body: 'Für diese Installation ist keine gültige Adresse des Dienstes hinterlegt. Das ist ein Fehler in der Veröffentlichung dieser Seite, nicht an Ihrem Gerät. Bitte melden Sie sich beim Betreiber der Seite.',
+      announcement: 'AbfallRadar ist nicht richtig konfiguriert.',
+    },
     needs_selection: {
       heading: 'Abfuhrtermine finden',
       body: 'Wählen Sie Ihre Stadt und Ihr Gebiet. Erst nach Ihrer Bestätigung werden Termine geladen.',
@@ -269,6 +274,11 @@ const en: WebMessages = {
       body: 'This page is running in a context without a trusted origin. Open AbfallRadar directly over an ordinary http or https address to load the collection dates.',
       announcement: 'AbfallRadar cannot reach the service securely from this page.',
     },
+    configuration_error_api_url: {
+      heading: 'AbfallRadar is not configured correctly',
+      body: 'This installation has no valid service address. That is a fault in how this site was published, not in your device. Please let the site’s operator know.',
+      announcement: 'AbfallRadar is not configured correctly.',
+    },
     needs_selection: {
       heading: 'Find collection dates',
       body: 'Choose your city and your district. Dates are loaded only after you confirm.',
@@ -405,6 +415,11 @@ const uk: WebMessages = {
       body: 'Ця сторінка працює в середовищі без довіреного джерела. Відкрийте AbfallRadar безпосередньо за звичайною адресою http або https, щоб завантажити дати вивезення.',
       announcement: 'AbfallRadar не може безпечно звернутися до служби з цієї сторінки.',
     },
+    configuration_error_api_url: {
+      heading: 'AbfallRadar налаштовано неправильно',
+      body: 'Для цієї інсталяції не вказано дійсної адреси сервісу. Це помилка публікації сайту, а не вашого пристрою. Повідомте, будь ласка, власника сайту.',
+      announcement: 'AbfallRadar налаштовано неправильно.',
+    },
     needs_selection: {
       heading: 'Знайти дати вивезення',
       body: 'Оберіть своє місто та свій район. Дати завантажуються лише після підтвердження.',
@@ -537,6 +552,11 @@ const ru: WebMessages = {
       heading: 'AbfallRadar не может безопасно обратиться к службе с этой страницы',
       body: 'Эта страница работает в контексте без доверенного источника. Откройте AbfallRadar напрямую по обычному адресу http или https, чтобы загрузить даты вывоза.',
       announcement: 'AbfallRadar не может безопасно обратиться к службе с этой страницы.',
+    },
+    configuration_error_api_url: {
+      heading: 'AbfallRadar настроен неправильно',
+      body: 'Для этой установки не указан действительный адрес сервиса. Это ошибка публикации сайта, а не вашего устройства. Пожалуйста, сообщите владельцу сайта.',
+      announcement: 'AbfallRadar настроен неправильно.',
     },
     needs_selection: {
       heading: 'Найти даты вывоза',

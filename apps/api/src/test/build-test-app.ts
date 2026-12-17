@@ -26,6 +26,7 @@ const baseConfig: AppConfig = {
   nodeEnv: 'test',
   logLevel: 'silent',
   docsEnabled: true,
+  allowedOrigins: [],
 };
 
 export const buildTestApp = async (options: BuildTestAppOptions = {}): Promise<ApiApp> => {

@@ -1,0 +1,100 @@
+# Render blueprint for the AbfallRadar pilot.
+#
+# Two services, both on the free plan: the website as a static site, the API as a Node web service.
+# This file is the *declared* configuration; it does not provision anything until someone applies it
+# from the Render dashboard. The two placeholder URLs below are replaced **after** that first apply,
+# because neither service's URL exists until Render has assigned it — the runbook's rollout section
+# sequences this: create with the placeholders, record both assigned URLs, replace both values, then
+# sync deliberately.
+#
+# Deliberately omitted:
+#   - no database. Nothing in this product persists server-side: the API holds an in-memory cache of
+#     official sources and every user setting lives in the browser. Adding one would be inventing a
+#     requirement.
+#   - no cron job, no background worker, no keep-alive pinger. See the free-tier section of
+#     docs/deployment/render-runbook.md for what that costs and why it is not worked around here.
+#   - no secrets. Both services' configuration is public by nature — an origin and a log level — and
+#     the website's build-time variable is inlined into a bundle anyone can read.
+
+services:
+  # ---------------------------------------------------------------------------------------------
+  # The API. Node web service, built with the repository's own esbuild bundle.
+  # ---------------------------------------------------------------------------------------------
+  - type: web
+    name: abfall-radar-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    # Off for the pilot: the first rollout is deliberate, and a push should not redeploy a service
+    # whose URL other configuration has been pinned to. This is the *per-service* trigger; Blueprint
+    # Auto Sync is a separate, Blueprint-level setting that has to be turned off in the dashboard.
+    # See "Two different switches" in docs/deployment/render-runbook.md.
+    autoDeployTrigger: "off"
+    rootDir: .
+    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm --filter @abfall-radar/api build
+    startCommand: pnpm --filter @abfall-radar/api start
+    # The existing unversioned liveness route. It reports process liveness only and contacts no
+    # municipal source, so a probe every few seconds cannot turn into traffic against the operator.
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      # Render routes to the port it assigns and requires the process to listen on every interface.
+      # The application defaults to 127.0.0.1, which would be unreachable, so this is not optional.
+      - key: HOST
+        value: 0.0.0.0
+      - key: LOG_LEVEL
+        value: info
+      # Off in production by default; stated so the decision is visible rather than inferred.
+      - key: API_DOCS_ENABLED
+        value: "false"
+      # REPLACE with the static site's real URL once Render has assigned it. Exact origin, no path,
+      # no trailing slash. Leaving the placeholder means the website cannot read any response.
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://REPLACE-ME-web.onrender.com
+
+  # ---------------------------------------------------------------------------------------------
+  # The website. Static site; the build emits only audited module output.
+  # ---------------------------------------------------------------------------------------------
+  - type: web
+    name: abfall-radar-web
+    runtime: static
+    # No `plan` here: Render's Blueprint schema does not accept one for a static site, and the
+    # document fails validation if it is present. Static sites are free without a compute plan.
+    branch: main
+    autoDeployTrigger: "off"
+    rootDir: .
+    # The build refuses an unusable VITE_API_BASE_URL before emitting anything, and the audit then
+    # checks the emitted files — including that the only absolute URL they carry is the configured API
+    # origin. A failure in either stops the deploy instead of publishing a site that cannot reach its API.
+    buildCommand: >-
+      corepack enable &&
+      pnpm install --frozen-lockfile &&
+      pnpm --filter @abfall-radar/web build &&
+      pnpm --filter @abfall-radar/web test:build-output
+    staticPublishPath: apps/web/dist
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # REPLACE with the API service's real URL once Render has assigned it. Build-time and public:
+      # Vite inlines it into the bundle, so nothing secret may ever be set here.
+      - key: VITE_API_BASE_URL
+        value: https://REPLACE-ME-api.onrender.com
+    # A single-page application: every unmatched path has to reach index.html or a reload of a deep
+    # link returns the host's own 404 instead of the application.
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      # The site loads its own module bundle and talks to exactly one API origin. Stated here rather
+      # than in a meta tag so it also covers the assets.
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin

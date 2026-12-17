@@ -169,6 +169,17 @@ export type ScheduleState =
 
 export type ControllerState =
   | { readonly mode: 'configuration_error' }
+  /**
+   * The build was given a `VITE_API_BASE_URL` that is not a usable origin.
+   *
+   * Separate from `configuration_error`, which is about *this page* having no trustworthy origin — a
+   * sandboxed frame, say. Reporting one as the other told a reader to open the site over http(s) when
+   * the site was already open over https and the deployment's own configuration was the problem.
+   *
+   * Unreachable through the supported build: `vite.config.ts` refuses such a value before anything is
+   * emitted. It is kept so that an artifact produced some other way still says something true.
+   */
+  | { readonly mode: 'configuration_error_api_url' }
   | {
       readonly mode: 'selecting';
       readonly cities: CitiesState;
@@ -218,6 +229,7 @@ export type NeedsSelectionStep =
 
 export type AppViewState =
   | { readonly kind: 'configuration_error' }
+  | { readonly kind: 'configuration_error_api_url' }
   | {
       readonly kind: 'needs_selection';
       readonly selection: NeedsSelectionStep;
@@ -255,6 +267,7 @@ export type AppViewKind = AppViewState['kind'];
 /** Every member, so exhaustive copy and announcement tests can iterate the union. */
 export const APP_VIEW_KINDS = [
   'configuration_error',
+  'configuration_error_api_url',
   'needs_selection',
   'no_official_providers',
   'no_service_areas',
@@ -313,6 +326,10 @@ const findProvider = (
 export const deriveViewState = (state: ControllerState): AppViewState => {
   if (state.mode === 'configuration_error') {
     return { kind: 'configuration_error' };
+  }
+
+  if (state.mode === 'configuration_error_api_url') {
+    return { kind: 'configuration_error_api_url' };
   }
 
   if (state.mode === 'schedule') {

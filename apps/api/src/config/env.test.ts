@@ -9,6 +9,7 @@ describe('loadEnv', () => {
       port: 3000,
       logLevel: 'info',
       docsEnabled: true,
+      allowedOrigins: [],
     });
   });
 
@@ -21,6 +22,7 @@ describe('loadEnv', () => {
       port: 8080,
       logLevel: 'warn',
       docsEnabled: false,
+      allowedOrigins: [],
     });
   });
 
@@ -74,6 +76,7 @@ describe('toAppConfig', () => {
       nodeEnv: 'test',
       logLevel: 'silent',
       docsEnabled: true,
+      allowedOrigins: [],
     });
   });
 });
