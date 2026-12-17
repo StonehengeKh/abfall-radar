@@ -21,6 +21,7 @@
     "lint": "biome lint .",
     "lint:fix": "biome lint --write .",
     "sync:brand-icons": "node scripts/sync-brand-icons.mjs",
+    "verify:deployment-build": "node scripts/verify-deployment-build.mjs",
     "sync:brand-icons:check": "node scripts/sync-brand-icons.mjs --check",
     "test": "turbo run test",
     "test:watch": "turbo run test:watch --parallel",

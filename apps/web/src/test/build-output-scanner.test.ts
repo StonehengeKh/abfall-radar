@@ -742,3 +742,88 @@ describe('the Zod IPv6 URL-parsing-scaffold exemption', () => {
     expect(categories(result)).toEqual(['zod']);
   });
 });
+
+/**
+ * The configured API origin, and only it.
+ *
+ * A deployment build carries one network destination on purpose. Sanctioning it must not become a way
+ * of sanctioning anything that merely resembles it.
+ */
+describe('the configured API origin', () => {
+  const js = (value: string) => `const base = ${JSON.stringify(value)};`;
+
+  it('is exempt when it matches the configured origin exactly', () => {
+    const result = scanJavaScript(js('https://api.example'), 'bundle.js', {
+      apiOrigin: 'https://api.example',
+    });
+
+    expect(result.violations).toEqual([]);
+    expect(result.exempt.map((entry) => entry.category)).toEqual(['api-origin']);
+  });
+
+  it('is a violation when no origin was configured', () => {
+    const result = scanJavaScript(js('https://api.example'), 'bundle.js');
+
+    expect(result.violations).toHaveLength(1);
+  });
+
+  it.each([
+    ['a different origin', 'https://other.example'],
+    ['a subdomain of it', 'https://evil.api.example'],
+    ['the origin as a prefix of another host', 'https://api.example.evil.test'],
+    ['the origin with a path', 'https://api.example/tracker'],
+    ['the origin over another scheme', 'http://api.example'],
+    ['the origin on another port', 'https://api.example:8443'],
+  ])('is still a violation for %s', (_label, value) => {
+    // No prefix, domain or substring exemption: only exact equality with the normalized origin.
+    const result = scanJavaScript(js(value), 'bundle.js', { apiOrigin: 'https://api.example' });
+
+    expect(result.violations.map((entry) => entry.value)).toEqual([value]);
+  });
+
+  /*
+   * The exemption stops at the document boundary.
+   *
+   * It used to recurse: `scanHtml` handed its options to every contextual scanner, so an inline script,
+   * an `on*` handler or a nested `srcdoc` in the emitted HTML could carry the configured origin and be
+   * sanctioned. Nothing needs that — Vite emits the shell with a script *reference*, not with the origin
+   * inlined — and it removed the audit's strictest check from exactly the place executable content is
+   * easiest to inject. The baseline scanner had rejected an absolute URL in HTML; the exemption is what
+   * started accepting it.
+   */
+  describe('inside executable HTML, where the exemption does not reach', () => {
+    const configured = { apiOrigin: 'https://api.example' } as const;
+
+    it.each([
+      ['an inline script', `<!doctype html><script>const b = "https://api.example";</script>`],
+      [
+        'an event handler',
+        `<!doctype html><button onclick="fetch('https://api.example')">x</button>`,
+      ],
+      [
+        'a nested srcdoc document',
+        `<!doctype html><iframe srcdoc="&lt;script&gt;fetch('https://api.example')&lt;/script&gt;"></iframe>`,
+      ],
+    ])('reports %s carrying the configured origin as a violation', (_label, html) => {
+      const result = scanHtml(html, 'index.html', configured);
+
+      expect(result.violations.map((entry) => entry.value)).toContain('https://api.example');
+      expect(result.exempt.map((entry) => entry.category)).not.toContain('api-origin');
+    });
+
+    it('reports it with and without configuration alike, because neither sanctions the document', () => {
+      const html = `<!doctype html><script>const b = "https://api.example";</script>`;
+
+      expect(scanHtml(html, 'index.html', configured).violations).toHaveLength(1);
+      expect(scanHtml(html, 'index.html').violations).toHaveLength(1);
+    });
+
+    it('still exempts the same origin in an emitted JavaScript asset', () => {
+      // The counterweight: scoping the exemption must not break the artifact it exists for.
+      const result = scanJavaScript(js('https://api.example'), 'assets/index-abc.js', configured);
+
+      expect(result.violations).toEqual([]);
+      expect(result.exempt.map((entry) => entry.category)).toEqual(['api-origin']);
+    });
+  });
+});

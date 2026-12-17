@@ -223,7 +223,7 @@ describe('the closed HTML source shell and build inputs', () => {
     expect(config.build.rollupOptions.input).toBeUndefined();
   });
 
-  it('declares only the React and Tailwind integrations', async () => {
+  it('declares only the React and Tailwind integrations and this repository’s own guard', async () => {
     const loaded = await loadConfigFromFile(
       { command: 'build', mode: 'production' },
       join(WEB_ROOT, 'vite.config.ts'),
@@ -236,11 +236,22 @@ describe('the closed HTML source shell and build inputs', () => {
       plugin !== null && typeof plugin === 'object' && 'name' in plugin ? String(plugin.name) : '',
     );
 
+    /*
+     * The third entry is first-party and does not transform anything: it refuses an unusable
+     * `VITE_API_BASE_URL` before the build emits a bundle. Named explicitly rather than allowed by
+     * prefix, so a plugin that *did* transform could not arrive unnoticed.
+     */
     expect(
-      names.every((name) => name.startsWith('vite:react') || name.startsWith('@tailwindcss/vite')),
+      names.every(
+        (name) =>
+          name.startsWith('vite:react') ||
+          name.startsWith('@tailwindcss/vite') ||
+          name === 'abfall-radar:validate-api-base-url',
+      ),
     ).toBe(true);
     expect(names.some((name) => name.startsWith('vite:react'))).toBe(true);
     expect(names.some((name) => name.startsWith('@tailwindcss/vite'))).toBe(true);
+    expect(names).toContain('abfall-radar:validate-api-base-url');
   });
 
   it('rejects a further resource link as a deviation from the shell', () => {

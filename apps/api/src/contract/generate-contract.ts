@@ -23,6 +23,7 @@ const CONTRACT_CONFIG: AppConfig = {
   // The document only exists when documentation is registered, because @fastify/swagger collects the
   // route schemas through its onRoute hook.
   docsEnabled: true,
+  allowedOrigins: [],
 };
 
 export const OPENAPI_DOCUMENT_PATH = fileURLToPath(new URL('../../openapi.json', import.meta.url));

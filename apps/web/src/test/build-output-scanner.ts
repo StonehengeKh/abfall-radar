@@ -16,7 +16,33 @@ import postcss, { type ChildNode, type Root } from 'postcss';
 import valueParser from 'postcss-value-parser';
 import ts from 'typescript';
 
-export type Category = 'namespace' | 'tailwind' | 'react' | 'zod';
+export type Category = 'namespace' | 'tailwind' | 'react' | 'zod' | 'api-origin';
+
+/**
+ * The one network destination a deployed build is *supposed* to carry.
+ *
+ * `VITE_API_BASE_URL` puts the API's origin into the bundle on purpose — that is the whole point of
+ * configuring it — and the audit refused it as an unsanctioned absolute URL, so a correctly configured
+ * production build failed its own artifact check.
+ *
+ * The exemption is **exact string equality with the normalized origin**, and nothing else. Not a prefix,
+ * not a domain, not a substring: `https://api.example` being sanctioned must not sanction
+ * `https://api.example.evil.test` or `https://api.example/tracker`. Anything the deployment did not
+ * configure stays a violation, and an unconfigured build has no exemption at all.
+ *
+ * It also applies to **emitted JavaScript assets only**. `scanHtml` deliberately drops it before handing
+ * any inline script, `on*` handler or nested `srcdoc` to a contextual scanner: the emitted document
+ * references the application module, it does not inline the origin, so the exemption bought nothing
+ * there and removed the audit's strictest check from the place executable content is easiest to inject.
+ */
+export interface ScanOptions {
+  /**
+   * The normalized configured API origin, or `undefined` when the build configured none.
+   *
+   * Honoured by `scanJavaScript`. Passing it to `scanHtml` exempts nothing inside the document.
+   */
+  readonly apiOrigin?: string | undefined;
+}
 
 export interface Occurrence {
   readonly file: string;
@@ -301,7 +327,11 @@ const isZodScaffold = (template: ts.TemplateExpression, sourceFile: ts.SourceFil
   );
 };
 
-export const scanJavaScript = (text: string, file: string): ScanResult => {
+export const scanJavaScript = (
+  text: string,
+  file: string,
+  options: ScanOptions = {},
+): ScanResult => {
   const result = new Accumulator();
   const parsed = parseJavaScript(text, file);
 
@@ -346,7 +376,9 @@ export const scanJavaScript = (text: string, file: string): ScanResult => {
         const tagged = ts.isTaggedTemplateExpression(node.parent);
         const context = ts.isStringLiteral(node) ? 'string-literal' : 'template-literal';
 
-        if (!tagged && node.text === REACT_DIAGNOSTIC_PREFIX) {
+        if (!tagged && options.apiOrigin !== undefined && node.text === options.apiOrigin) {
+          report(node, context, node.text, 'api-origin');
+        } else if (!tagged && node.text === REACT_DIAGNOSTIC_PREFIX) {
           report(node, context, node.text, 'react');
         } else if (!tagged && NAMESPACE_LITERALS.has(node.text) && !isNetworkUse(node)) {
           report(node, context, node.text, 'namespace');
@@ -493,7 +525,15 @@ const cssLocator = (node: ChildNode | Root): string => {
   return start === undefined ? '?' : `${start.line}:${start.column} [${start.offset ?? '?'}]`;
 };
 
-export const scanCss = (text: string, file: string): ScanResult => {
+/**
+ * CSS deliberately gets **no** API-origin exemption.
+ *
+ * The sanctioned destination is the one the API client calls. A stylesheet reaching the same host — in
+ * a `url()`, an `@import` — is a different thing entirely: a render-time fetch from a document, which
+ * this product does not do and which the audit exists to catch. `options` is accepted so the signature
+ * matches its siblings and callers can pass one set of options to all three.
+ */
+export const scanCss = (text: string, file: string, _options: ScanOptions = {}): ScanResult => {
   const result = new Accumulator();
   let root: Root;
 
@@ -781,10 +821,27 @@ const rawTextBodies = (text: string): RawTextBody[] => {
  * decoding; embedded JavaScript and CSS go to their own scanners; `srcdoc` is parsed as a further HTML
  * layer. No emitted HTML category exists, so every occurrence here is a violation.
  */
-export const scanHtml = (text: string, file: string, depth = 0): ScanResult => {
+export const scanHtml = (
+  text: string,
+  file: string,
+  options: ScanOptions = {},
+  depth = 0,
+): ScanResult => {
   const result = new Accumulator();
   /** Every raw-text body actually handed to a contextual scanner, in document order. */
   const dispatched: Array<{ readonly tag: 'script' | 'style'; readonly text: string }> = [];
+  /*
+   * Executable content *inside the document* is scanned with **no** API-origin exemption.
+   *
+   * The exemption exists for one artifact: the emitted application module, which legitimately carries the
+   * origin its API client was built for. The document needs none — Vite emits the shell with a script
+   * reference, not with the origin inlined — so extending the exemption to inline scripts, `on*`
+   * handlers and nested `srcdoc` bought nothing and cost the strictest check in the audit. An injected
+   * `fetch("https://api.example")` in emitted HTML became a sanctioned occurrence, and the baseline
+   * scanner had rejected exactly that. The contextual scan itself is unchanged; only the exemption stops
+   * at the document boundary.
+   */
+  const inDocument: ScanOptions = { ...options, apiOrigin: undefined };
 
   if (depth > 4) {
     result.unresolved.push({
@@ -820,10 +877,10 @@ export const scanHtml = (text: string, file: string, depth = 0): ScanResult => {
 
       if (parentTag === 'script') {
         dispatched.push({ tag: 'script', text: value });
-        result.merge(scanJavaScript(value, `${file} ${owner} <script>`));
+        result.merge(scanJavaScript(value, `${file} ${owner} <script>`, inDocument));
       } else if (parentTag === 'style') {
         dispatched.push({ tag: 'style', text: value });
-        result.merge(scanCss(value, `${file} ${owner} <style>`));
+        result.merge(scanCss(value, `${file} ${owner} <style>`, inDocument));
       } else if (containsDecodedUrl(value)) {
         result.violations.push({ file, locator: owner, context: 'html-text', value });
       }
@@ -844,13 +901,17 @@ export const scanHtml = (text: string, file: string, depth = 0): ScanResult => {
       const locator = `${path} @${name}`;
 
       if (name === 'srcdoc') {
-        result.merge(scanHtml(attribute.value, `${file} ${locator}`, depth + 1));
+        result.merge(scanHtml(attribute.value, `${file} ${locator}`, inDocument, depth + 1));
       } else if (name.startsWith('on')) {
         result.merge(
-          scanJavaScript(`function handler(event) {\n${attribute.value}\n}`, `${file} ${locator}`),
+          scanJavaScript(
+            `function handler(event) {\n${attribute.value}\n}`,
+            `${file} ${locator}`,
+            inDocument,
+          ),
         );
       } else if (name === 'style') {
-        result.merge(scanCss(`x{${attribute.value}}`, `${file} ${locator}`));
+        result.merge(scanCss(`x{${attribute.value}}`, `${file} ${locator}`, inDocument));
       } else if (containsDecodedUrl(attribute.value)) {
         result.violations.push({
           file,

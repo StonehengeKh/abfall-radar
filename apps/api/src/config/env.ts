@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseAllowedOrigins } from '../http/cors';
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
@@ -15,6 +16,13 @@ const EnvSchema = z
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
     LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
     API_DOCS_ENABLED: z.enum(['true', 'false']).optional(),
+    /*
+     * A comma-separated list of exact origins the deployed website is served from. Unset means no
+     * cross-origin access at all, which is right for local development behind the Vite proxy and for
+     * any same-origin deployment. Parsed by `parseAllowedOrigins`, which refuses a malformed entry
+     * rather than skipping it.
+     */
+    CORS_ALLOWED_ORIGINS: z.string().optional(),
   })
   .transform((env) => ({
     nodeEnv: env.NODE_ENV,
@@ -27,6 +35,7 @@ const EnvSchema = z
       env.API_DOCS_ENABLED === undefined
         ? env.NODE_ENV !== 'production'
         : env.API_DOCS_ENABLED === 'true',
+    allowedOrigins: parseAllowedOrigins(env.CORS_ALLOWED_ORIGINS),
   }));
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -35,6 +44,8 @@ export interface AppConfig {
   readonly nodeEnv: NodeEnvironment;
   readonly logLevel: LogLevel;
   readonly docsEnabled: boolean;
+  /** Exact origins a browser page may read this API's responses from. Empty means none. */
+  readonly allowedOrigins: readonly string[];
 }
 
 export class EnvironmentValidationError extends Error {
@@ -58,4 +69,5 @@ export const toAppConfig = (env: Env): AppConfig => ({
   nodeEnv: env.nodeEnv,
   logLevel: env.logLevel,
   docsEnabled: env.docsEnabled,
+  allowedOrigins: env.allowedOrigins,
 });

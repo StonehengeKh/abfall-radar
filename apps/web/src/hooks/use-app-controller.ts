@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { createWebApiClient } from '@/src/adapters/api-client';
-import { resolveBrowserOrigin } from '@/src/adapters/browser-origin';
+import { resolveApiOrigin } from '@/src/adapters/api-origin';
 import { browserConfirmedSelectionStore } from '@/src/adapters/confirmed-selection-store';
 import { createScheduleGateway, type ScheduleGateway } from '@/src/adapters/schedule-gateway';
 import { AppController, type Snapshot } from '@/src/hooks/app-controller';
@@ -14,24 +14,47 @@ import { browserClock, browserDocumentLifecycle, browserTimers } from '@/src/sch
  * renders `configuration_error` instead of constructing a client or issuing a request.
  */
 
-export const resolveGateway = (): ScheduleGateway | null => {
-  const resolved = resolveBrowserOrigin(globalThis.origin, globalThis.location.origin);
+/**
+ * The gateway, or the reason there is none.
+ *
+ * The two reasons are told apart rather than collapsed into one `null`. A sandboxed frame is the
+ * page's problem and the reader can act on it; an unusable `VITE_API_BASE_URL` is the deployment's
+ * problem and telling the reader to reopen the site over https would send them chasing nothing.
+ */
+export type GatewayResolution =
+  | { readonly gateway: ScheduleGateway }
+  | { readonly gateway: null; readonly reason: 'untrusted_page_origin' | 'invalid_api_url' };
+
+export const resolveGateway = (): GatewayResolution => {
+  /*
+   * `import.meta.env` is read here rather than inside `resolveApiOrigin`, so that function stays pure
+   * over its inputs and every case — configured, unset, malformed, sandboxed — is testable without a
+   * build.
+   */
+  const resolved = resolveApiOrigin({
+    configured: import.meta.env.VITE_API_BASE_URL,
+    globalOrigin: globalThis.origin,
+    locationOrigin: globalThis.location.origin,
+  });
 
   if (!resolved.ok) {
-    return null;
+    return { gateway: null, reason: resolved.reason };
   }
 
-  return createScheduleGateway(createWebApiClient({ origin: resolved.origin }));
+  return { gateway: createScheduleGateway(createWebApiClient({ origin: resolved.origin })) };
 };
 
-const createBrowserController = (): AppController =>
-  new AppController({
-    gateway: resolveGateway(),
+const createBrowserController = (): AppController => {
+  const resolved = resolveGateway();
+
+  return new AppController({
+    ...resolved,
     clock: browserClock,
     timers: browserTimers,
     lifecycle: browserDocumentLifecycle(window),
     selectionStore: browserConfirmedSelectionStore(),
   });
+};
 
 /**
  * The controller is created **once per mount** and held in a ref.

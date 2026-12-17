@@ -46,6 +46,26 @@ constructed and prints a message naming the offending variable.
 | `PORT` | integer, 1–65535 | `3000` |
 | `LOG_LEVEL` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` | `info` |
 | `API_DOCS_ENABLED` | `true`, `false` | enabled unless `NODE_ENV=production` |
+| `CORS_ALLOWED_ORIGINS` | comma-separated exact origins | unset — no cross-origin access |
+
+`CORS_ALLOWED_ORIGINS` lists the exact origins a **browser page** may read these responses from, for
+example the deployed website. An entry carrying a path, credentials or an unusable scheme stops the
+process rather than being skipped, so a deployment cannot look configured while being unreadable.
+Unset means no cross-origin access at all, which is right for local development behind the Vite proxy.
+
+Each entry is judged on the bytes configured, after the list separator's surrounding whitespace is
+removed and before the normalized origin is accepted. That matters for syntax the `URL` parser discards:
+`https://example.test/stray/..?` resolves to a bare origin once parsed, and was accepted until the raw
+check was added — so an entry describing something narrower than an origin silently became the whole
+origin. Case and a default port still normalize, because those are spellings of the same origin.
+
+A refusal names the variable, the entry's **position** in the list and the reason — never the entry
+itself, so a pasted private URL with credentials in it cannot reach the startup log of a process that
+correctly refused to serve it.
+
+CORS is a browser rule, not a server gate: it decides what a page from another origin may *read*, never
+what this API serves. The extension's service worker fetches under a granted host permission and is not
+subject to it, so it needs no entry here and nothing here can lock it out. Neither can a health probe.
 
 The default host is loopback; binding a public interface is an explicit deployment decision. No
 `.env` file is read and no configuration dependency is added. Node 24 can load one natively when that
@@ -249,6 +269,19 @@ inbound header would be untrusted input echoed into responses and logs.
 - For any Problem Details response, `x-request-id` equals the `requestId` member of the body.
 - The same value is logged as `requestId` on the structured log line for that request, so a
   client-reported failure can be traced directly to its server log entry.
+
+## Deployment
+
+`docs/deployment/render-runbook.md` has the exact dashboard settings, deployment order, smoke checks,
+rollback and the free-plan limits. Two settings are worth repeating here because getting them wrong
+fails quietly:
+
+- **`HOST=0.0.0.0` is not optional** on a platform that routes to the process. The default above is
+  loopback, which such a platform cannot reach.
+- **`PORT` is supplied by the platform.** Leave it unset and let the application read it.
+
+`/health` is the health-check route. It reports process liveness only and contacts no municipal source,
+so probing it frequently cannot turn into traffic against the operator.
 
 ## Production build
 
