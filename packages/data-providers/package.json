@@ -15,7 +15,8 @@
   "dependencies": {
     "@abfall-radar/domain": "workspace:*",
     "date-fns": "catalog:",
-    "node-ical": "catalog:"
+    "node-ical": "catalog:",
+    "parse5": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

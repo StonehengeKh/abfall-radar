@@ -1,3 +1,4 @@
+import { HouseholdRulesSchema } from '@abfall-radar/api-client';
 import { demoDistricts } from '@abfall-radar/data-providers';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type ApiApp, REQUEST_ID_HEADER } from '../../app';
@@ -219,5 +220,83 @@ describe('provider catalogue routes', () => {
         failure.headers[REQUEST_ID_HEADER],
       );
     });
+  });
+});
+
+/**
+ * The household rules as a client actually receives them.
+ *
+ * The route itself holds no logic — it looks the provider up and hands the rules back — so what is worth
+ * asserting here is the boundary: that every edition survives serialization intact, that the response
+ * still validates against the contract the client package validates with, and that one edition failing
+ * its source check does not remove the other from the payload.
+ */
+describe('GET /api/v1/providers/:providerId/household-rules', () => {
+  const HOUSEHOLD_RULES_URL = '/api/v1/providers/koblenz-servicebetrieb/household-rules';
+
+  /** Every retrieval fails, so the checks report `unverified` without reaching the network. */
+  const unreachable = async () => new Response('nope', { status: 503 });
+
+  let offline: ApiApp;
+
+  beforeAll(async () => {
+    offline = await buildTestApp({
+      providerRuntime: {
+        fetch: unreachable,
+        clock: { now: () => new Date('2026-12-17T09:00:00.000Z') },
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await offline.close();
+  });
+
+  it('serves every transcribed edition, keyed by ISO week-year', async () => {
+    const response = await offline.inject({ method: 'GET', url: HOUSEHOLD_RULES_URL });
+
+    expect(response.statusCode).toBe(200);
+
+    const { data } = response.json<{ data: { editions: { weekYear: number }[] } }>();
+
+    expect(data.editions.map((edition) => edition.weekYear)).toEqual([2026, 2027]);
+  });
+
+  it('validates against the contract the client package validates with', async () => {
+    const response = await offline.inject({ method: 'GET', url: HOUSEHOLD_RULES_URL });
+    const parsed = HouseholdRulesSchema.safeParse(response.json<{ data: unknown }>().data);
+
+    expect(parsed.error).toBeUndefined();
+  });
+
+  it('carries each edition’s own verification and source, not one verdict for all of them', async () => {
+    const response = await offline.inject({ method: 'GET', url: HOUSEHOLD_RULES_URL });
+    const { data } = response.json<{
+      data: {
+        checkedAt: string;
+        editions: { verification: string; source: { replacementsSourceUrl: string } }[];
+      };
+    }>();
+
+    // Unreachable everywhere: every edition says so, and none of them claims a change.
+    expect(data.editions.map((edition) => edition.verification)).toEqual([
+      'unverified',
+      'unverified',
+    ]);
+    // One instant for the run, distinct documents per edition.
+    expect(data.checkedAt).toBe('2026-12-17T09:00:00.000Z');
+    expect(new Set(data.editions.map((edition) => edition.source.replacementsSourceUrl)).size).toBe(
+      2,
+    );
+  });
+
+  it('answers 404 for a provider that publishes its own calendar for these bins', async () => {
+    const response = await offline.inject({
+      method: 'GET',
+      url: '/api/v1/providers/demo/household-rules',
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(response.headers['content-type']).toContain(PROBLEM_CONTENT_TYPE);
   });
 });

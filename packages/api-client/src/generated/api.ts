@@ -112,9 +112,13 @@ export interface paths {
          *
          *     This endpoint serves **rules, not dates**. The operator publishes no calendar for these two bins and no per-address weekday — the weekday comes from the household and stays on the client, so nothing here identifies an address.
          *
-         *     The rules are a maintained transcription of the operator's own publications, one of which is an image. `verification` reports whether that published document still matches the digest recorded when it was transcribed, so a client can refuse to present dates from a transcription the operator has moved on from. It is not evidence of a rule being wrong when it says `unverified`: that only means the document could not be retrieved.
+         *     The rules arrive as one **edition per ISO week-year**, because an operator republishes them yearly and may change them when it does. A client selects the edition by the ISO week-year of the date it is calculating, never by the calendar year and never by extrapolating a neighbouring edition: a 53-week year can invert the following year’s parity, so applying the wrong edition produces plausible, confidently wrong dates.
+         *
+         *     Each edition is a maintained transcription of the operator's own publications, one of which is an image, and each carries its own `verification`. That reports whether the documents behind **that** edition still match the digests recorded when it was transcribed, so a client can withhold the dates of one year while still presenting another's. It is not evidence of a rule being wrong when it says `unverified`: that only means the document could not be retrieved.
          *
          *     A provider that publishes an official calendar for these bins, or for which no rules have been transcribed, answers `404`. That is a statement that this API cannot calculate them, never a reason for a client to invent them.
+         *
+         *     For compatibility with clients built before editions existed, the response also carries a **deprecated** single-edition projection at the top level. It projects one edition — the one governing the day of the read — over the period that edition alone can justify, and is never a blend of several. A client that understands `editions` ignores it.
          */
         get: operations["getProviderHouseholdRules"];
         put?: never;
@@ -983,30 +987,64 @@ export interface components {
             parityRuleSourceUrl: string;
             timeZone: string;
         };
+        /** @description An inclusive run of calendar dates. `from` is never after `to`. */
+        DateRange: {
+            /** Format: date */
+            from: string;
+            /** Format: date */
+            to: string;
+        };
         /**
-         * @description The municipal rules a client calculates household collections from, for one provider and one period.
+         * @description The rules the operator published for one **ISO week-year**, with their own source, coverage and verification.
          *
-         *     `coverage` is a hard boundary: the operator publishes holiday replacements one year at a time, so beyond `coverage.to` nothing is known about whether a week is moved. A client must report limited coverage there rather than extending the parity rule.
+         *     `weekYear` is the ISO week-year the parity governs, **not** the calendar year. A nominal collection date selects its edition by the ISO week-year of that date, which is how a date in the final week of December can still be governed by the outgoing year: 2027-01-01 lies in ISO 2026-W53. Selecting by calendar year would apply the next edition a week early.
+         *
+         *     Editions are verified independently. A newly published year says nothing about the year before it, and must never cause its dates to be withheld.
+         *
+         *     A replacement published in one edition may move a nominal date governed by another — operators publish the New Year row in the arriving year's table. A client therefore looks replacements up across every edition by nominal date, and still applies at most one per nominal date.
+         *
+         *     `replacementAuthority` is which nominal dates this edition’s **table** accounts for, and it is not `coverage`. `coverage` is the period the parity rule governs; this is the period the holiday table is a complete statement for. Inside it, a nominal date with no row is one the operator collects normally. Outside it, the same absence means nothing at all, and a client must withhold the date rather than present an assumed collection — which is exactly what the week straddling New Year requires, because the outgoing edition governs its bins while the arriving edition’s table is the only document that says whether they move.
+         *
+         *     Two editions may both be authoritative for the same days where published tables overlap. They are then required to agree; a disagreement withholds the date.
          */
-        HouseholdRules: {
-            providerId: string;
-            cityId: string;
-            coverage: {
-                /** Format: date */
-                from: string;
-                /** Format: date */
-                to: string;
-            };
+        HouseholdRuleEdition: {
+            editionId: string;
+            weekYear: number;
+            coverage: components["schemas"]["DateRange"];
+            replacementAuthority: components["schemas"]["DateRange"];
             parity: components["schemas"]["WeekParityRule"];
             replacements: components["schemas"]["CollectionDateReplacement"][];
             source: components["schemas"]["HouseholdRuleSource"];
             revision: string;
-            /** Format: date-time */
-            checkedAt: string;
             /** Format: date */
             announcementsReviewedThrough: string;
             checks: components["schemas"]["HouseholdRuleChecks"];
             verification: components["schemas"]["RuleVerification"];
+        };
+        /**
+         * @description The municipal rules a client calculates household collections from, as one edition per published ISO week-year.
+         *
+         *     Each edition carries its own `coverage`, which is a hard boundary: the operator publishes holiday replacements one year at a time, so beyond the covered period nothing is known about whether a week is moved. A client reports limited coverage there rather than extending a parity rule — the rule is stated per year and can be inverted between years.
+         *
+         *     There is deliberately no schedule-wide parity, coverage or verification. A single verdict across every edition would let a newly published year speak for the one a household is living in.
+         *
+         *     `coverage`, `parity`, `replacements`, `source`, `revision`, `announcementsReviewedThrough`, `checks` and `verification` appear at the top level **only for clients built before editions existed**, and are deprecated. They project one single edition — the one governing the day the response was built — with its coverage narrowed to the period that edition’s own parity rule and own table both support, so a legacy client calculates correct dates and reports limited coverage beyond them. They are never a blend of several editions, and a client that understands `editions` must ignore them.
+         */
+        HouseholdRules: {
+            providerId: string;
+            cityId: string;
+            editions: components["schemas"]["HouseholdRuleEdition"][];
+            /** Format: date-time */
+            checkedAt: string;
+            coverage?: components["schemas"]["DateRange"];
+            parity?: components["schemas"]["WeekParityRule"];
+            replacements?: components["schemas"]["CollectionDateReplacement"][];
+            source?: components["schemas"]["HouseholdRuleSource"];
+            revision?: string;
+            /** Format: date */
+            announcementsReviewedThrough?: string;
+            checks?: components["schemas"]["HouseholdRuleChecks"];
+            verification?: components["schemas"]["RuleVerification"];
         };
         /** @description The municipal rules for the household bins this provider publishes no calendar for, with the period they cover and how they stand against the documents they were transcribed from. */
         HouseholdRulesResponse: {
@@ -1210,6 +1248,15 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The official source was reached but is unusable — an unexpected content type, an oversized body, a parse failure, a calendar zone that is missing, duplicated, malformed, or not the expected one, an unmapped event summary, or an entry that cannot produce a valid event — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["UpstreamSourceInvalidProblem"];
                 };
             };
         };

@@ -526,15 +526,11 @@ const Surface = ({
         <>
           <ScheduleSurface
             /*
-             * A transcription the operator has moved on from produces no dates at all. `changed` is the
-             * one verification state that means "these would be plausible and wrong", so the collections
-             * are withheld and the panel below says why.
+             * Withholding is the calculation's own job now, and it is done per edition: a year the
+             * operator has moved on from produces no dates while the years beside it still do. Gating
+             * the whole schedule here would discard a verified year because a different one changed.
              */
-            household={
-              household.state.status === 'ready' && household.state.rules.verification !== 'changed'
-                ? household.state.schedule
-                : null
-            }
+            household={household.state.status === 'ready' ? household.state.schedule : null}
             schedule={view.schedule}
           />
           <HouseholdPanel

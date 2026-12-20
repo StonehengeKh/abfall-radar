@@ -305,6 +305,18 @@ export class ApiProblem extends Error {
   }
 
   /**
+   * An official source was retrieved and cannot be used.
+   *
+   * Distinct from `fromSourceFailure` in where the judgement is made rather than in what it means: a
+   * provider decides this for a document it fetched, a route decides it for a result that violates an
+   * invariant the contract depends on. Both are the same thing to a client — the source is there and
+   * is not usable — and neither carries any detail of it across.
+   */
+  static upstreamSourceInvalid(): ApiProblem {
+    return new ApiProblem('UPSTREAM_SOURCE_INVALID');
+  }
+
+  /**
    * Translates a provider failure into its documented status. The provider decides whether a source was
    * unusable or unreachable; this only maps that decision onto the contract, and carries across no
    * upstream message, payload, or URL.

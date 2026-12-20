@@ -848,3 +848,108 @@ describe('DashboardView external source link', () => {
     );
   });
 });
+
+/**
+ * The published tables behind the calculated bins, in the popup.
+ *
+ * Two tables can stand behind one window — the week straddling New Year takes its bin from one year's
+ * rule and its date from the next year's table — so "the source" would name neither. Rendered here
+ * rather than composed into a prose line because a link has to be reachable, not just readable.
+ */
+describe('DashboardView household source links', () => {
+  const sources = [
+    {
+      editionId: 'koblenz-2026',
+      href: 'https://servicebetrieb.koblenz.de/downloads/x.jpg',
+      label: 'Veröffentlichte Regeln 2026 öffnen',
+    },
+    {
+      editionId: 'koblenz-2027',
+      href: 'https://servicebetrieb.koblenz.de/downloads/y.png',
+      label: 'Veröffentlichte Regeln 2027 öffnen',
+    },
+  ];
+
+  const renderWithSources = () =>
+    render(
+      <DashboardView
+        view={liveView()}
+        visibleWasteTypes={[...ALL_VISIBLE]}
+        onOpenSettings={vi.fn()}
+        onRetry={vi.fn()}
+        referenceDate={referenceDate}
+        householdProvenance={['Automatische Quellprüfung: 23.09.2026']}
+        householdSources={sources}
+      />,
+    );
+
+  it('renders one link per edition, in the order they are read', () => {
+    renderWithSources();
+
+    const links = within(screen.getByTestId('household-sources')).getAllByRole('link');
+
+    expect(links.map((link) => link.textContent)).toEqual([
+      'Veröffentlichte Regeln 2026 öffnen',
+      'Veröffentlichte Regeln 2027 öffnen',
+    ]);
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      'https://servicebetrieb.koblenz.de/downloads/x.jpg',
+      'https://servicebetrieb.koblenz.de/downloads/y.png',
+    ]);
+  });
+
+  it('opens each one in a new tab without handing the operator a window handle', () => {
+    renderWithSources();
+
+    for (const link of within(screen.getByTestId('household-sources')).getAllByRole('link')) {
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noreferrer noopener');
+    }
+  });
+
+  it('reaches both links by keyboard, in document order', async () => {
+    const user = userEvent.setup();
+
+    renderWithSources();
+
+    const links = within(screen.getByTestId('household-sources')).getAllByRole('link');
+
+    (links[0] as HTMLElement).focus();
+    expect(links[0]).toHaveFocus();
+
+    await user.tab();
+    expect(links[1]).toHaveFocus();
+  });
+
+  it('says nothing when no rules were read', () => {
+    render(
+      <DashboardView
+        view={liveView()}
+        visibleWasteTypes={[...ALL_VISIBLE]}
+        onOpenSettings={vi.fn()}
+        onRetry={vi.fn()}
+        referenceDate={referenceDate}
+      />,
+    );
+
+    expect(screen.queryByTestId('household-sources')).not.toBeInTheDocument();
+  });
+
+  it('renders every notice it is given, each on its own line', () => {
+    render(
+      <DashboardView
+        view={liveView()}
+        visibleWasteTypes={[...ALL_VISIBLE]}
+        onOpenSettings={vi.fn()}
+        onRetry={vi.fn()}
+        referenceDate={referenceDate}
+        householdNotices={['Erster Hinweis', 'Zweiter Hinweis']}
+      />,
+    );
+
+    const notices = screen.getByTestId('household-notices');
+
+    expect(notices).toHaveTextContent('Erster Hinweis');
+    expect(notices).toHaveTextContent('Zweiter Hinweis');
+  });
+});

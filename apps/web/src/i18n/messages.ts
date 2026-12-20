@@ -83,8 +83,38 @@ export interface WebMessages {
     readonly unavailable: string;
     readonly notOffered: string;
     readonly limitedCoverage: (date: string) => string;
+    /**
+     * The same horizon, when a collection the operator moved past it lands there after all.
+     *
+     * The published record still stops on that date — one moved date does not extend complete
+     * coverage — but one of those dates is on screen beside this line, so the plain sentence would be
+     * disproved by the list it sits under.
+     */
+    readonly limitedCoverageWithArrivals: (date: string) => string;
     readonly unverified: string;
-    readonly changed: string;
+    /**
+     * Takes the period actually withheld, because "these dates" with none named is unactionable.
+     *
+     * A superseded table withholds the days one edition accounts for, not the schedule. Somebody
+     * looking at a list that still has dates on it needs to know which part of it is missing.
+     */
+    readonly changed: (period: string) => string;
+    /** Takes a period no published rule describes, when it is not simply the end of what is covered. */
+    readonly coverageGap: (period: string) => string;
+    /**
+     * The same period, when a collection the operator moved into it lands there after all.
+     *
+     * A period with no nominal rules can still receive a date, and one of those dates is on screen
+     * beside this line. Saying nothing is calculated for the period would be disproved by the list.
+     */
+    readonly coverageGapWithArrivals: (period: string) => string;
+    /**
+     * Takes the period two published statements disagree about.
+     *
+     * A different failure from a superseded table and worded as one: nothing has moved on, the sources
+     * contradict each other, and resolving that by picking one would be inventing a collection day.
+     */
+    readonly ambiguous: (period: string) => string;
     readonly sourceLink: string;
     readonly weekdays: Record<1 | 2 | 3 | 4 | 5 | 6 | 7, string>;
   };
@@ -228,10 +258,18 @@ const de: WebMessages = {
     notOffered: 'Für diesen Betrieb liegen keine Regeln für diese Tonnen vor.',
     limitedCoverage: (date) =>
       `Berechnet bis ${withSentencePeriod(date)} Für die Zeit danach hat der Betrieb noch keine Feiertagsverlegungen veröffentlicht.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Berechnet bis ${withSentencePeriod(date)} Danach werden nur Termine berechnet, die der Betrieb ausdrücklich dorthin verlegt hat.`,
     unverified:
       'Die veröffentlichte Tabelle konnte gerade nicht geprüft werden. Die Regeln sind unverändert.',
-    changed:
-      'Der Betrieb hat eine neue Tabelle veröffentlicht. Diese Termine sind nicht mehr aktuell und werden nicht angezeigt.',
+    changed: (period) =>
+      `Der Betrieb hat eine neue Tabelle veröffentlicht. Für ${period} sind die Termine nicht mehr aktuell und werden nicht angezeigt.`,
+    coverageGap: (period) =>
+      `Für ${period} liegen keine veröffentlichten Regeln vor. Für diesen Zeitraum werden keine Termine berechnet.`,
+    coverageGapWithArrivals: (period) =>
+      `Für ${period} liegen keine veröffentlichten Regeln vor. Berechnet werden nur Termine, die der Betrieb ausdrücklich in diesen Zeitraum verlegt hat.`,
+    ambiguous: (period) =>
+      `Die veröffentlichten Regeln widersprechen sich für ${period}. Diese Termine werden nicht angezeigt.`,
     sourceLink: 'Veröffentlichte Regeln öffnen',
     weekdays: {
       1: 'Montag',
@@ -370,9 +408,17 @@ const en: WebMessages = {
     notOffered: 'No rules for these bins are available for this operator.',
     limitedCoverage: (date) =>
       `Calculated to ${withSentencePeriod(date)} The operator has not published holiday changes beyond that yet.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Calculated to ${withSentencePeriod(date)} Beyond that, only collections the operator has expressly moved there are calculated.`,
     unverified: 'The published table could not be checked just now. The rules are unchanged.',
-    changed:
-      'The operator has published a new table. These dates are no longer current and are not shown.',
+    changed: (period) =>
+      `The operator has published a new table. The dates for ${period} are no longer current and are not shown.`,
+    coverageGap: (period) =>
+      `No published rules cover ${period}. No dates are calculated for that period.`,
+    coverageGapWithArrivals: (period) =>
+      `No published rules cover ${period}. Only collections the operator has expressly moved into it are calculated.`,
+    ambiguous: (period) =>
+      `The published rules contradict each other for ${period}. Those dates are not shown.`,
     sourceLink: 'Open the published rules',
     weekdays: {
       1: 'Monday',
@@ -509,8 +555,17 @@ const uk: WebMessages = {
     notOffered: 'Для цього оператора немає правил щодо цих контейнерів.',
     limitedCoverage: (date) =>
       `Обчислено до ${withSentencePeriod(date)} Перенесення через свята після цієї дати оператор ще не опублікував.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Обчислено до ${withSentencePeriod(date)} Після цієї дати обчислюються лише вивезення, які оператор прямо переніс туди.`,
     unverified: 'Опубліковану таблицю зараз не вдалося перевірити. Правила без змін.',
-    changed: 'Оператор опублікував нову таблицю. Ці дати вже не актуальні та не відображаються.',
+    changed: (period) =>
+      `Оператор опублікував нову таблицю. Дати за ${period} вже не актуальні та не відображаються.`,
+    coverageGap: (period) =>
+      `Для періоду ${period} немає опублікованих правил. Дати за цей період не обчислюються.`,
+    coverageGapWithArrivals: (period) =>
+      `Для періоду ${period} немає опублікованих правил. Обчислюються лише вивезення, які підприємство прямо перенесло в цей період.`,
+    ambiguous: (period) =>
+      `Опубліковані правила суперечать одне одному для періоду ${period}. Ці дати не відображаються.`,
     sourceLink: 'Відкрити опубліковані правила',
     weekdays: {
       1: 'Понеділок',
@@ -647,8 +702,17 @@ const ru: WebMessages = {
     notOffered: 'Для этого оператора нет правил по этим контейнерам.',
     limitedCoverage: (date) =>
       `Рассчитано до ${withSentencePeriod(date)} Переносы из-за праздников после этой даты оператор ещё не опубликовал.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Рассчитано до ${withSentencePeriod(date)} После этой даты рассчитываются только вывозы, которые оператор прямо перенёс туда.`,
     unverified: 'Опубликованную таблицу сейчас не удалось проверить. Правила без изменений.',
-    changed: 'Оператор опубликовал новую таблицу. Эти даты больше не актуальны и не показываются.',
+    changed: (period) =>
+      `Оператор опубликовал новую таблицу. Даты за ${period} больше не актуальны и не показываются.`,
+    coverageGap: (period) =>
+      `Для периода ${period} нет опубликованных правил. Даты за этот период не рассчитываются.`,
+    coverageGapWithArrivals: (period) =>
+      `Для периода ${period} нет опубликованных правил. Рассчитываются только вывозы, которые предприятие прямо перенесло в этот период.`,
+    ambiguous: (period) =>
+      `Опубликованные правила противоречат друг другу для периода ${period}. Эти даты не показываются.`,
     sourceLink: 'Открыть опубликованные правила',
     weekdays: {
       1: 'Понедельник',

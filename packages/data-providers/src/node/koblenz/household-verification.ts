@@ -2,44 +2,75 @@ import { createHash } from 'node:crypto';
 import type {
   HouseholdCollectionRules,
   HouseholdRuleChecks,
+  HouseholdRuleEdition,
   RuleVerification,
 } from '@abfall-radar/domain';
 import type { SourceOrigin } from '../../source';
 import type { Clock, FetchLike } from '../dependencies';
 import { systemClock, systemFetch } from '../dependencies';
 import {
-  KOBLENZ_HOUSEHOLD_RULES,
-  KOBLENZ_HOUSEHOLD_TABLE_DIGEST,
-  KOBLENZ_HOUSEHOLD_TABLE_URL,
-  KOBLENZ_PARITY_CLAIM_DIGEST,
+  approvedPublicationDigest,
+  type EditionReading,
+  readPublications,
+} from './household-publications';
+import {
+  KOBLENZ_EDITION_SOURCES,
+  KOBLENZ_HOUSEHOLD_EDITIONS,
   KOBLENZ_SCHEDULE_PAGE_URL,
+  type KoblenzEditionSource,
 } from './household-rules';
+import { KOBLENZ_CITY_ID, KOBLENZ_PROVIDER_ID } from './manifest';
+
+export {
+  type EditionReading,
+  type PageReading,
+  readPublications,
+  type UnaccountedEvidence,
+} from './household-publications';
 
 /**
- * What can be checked automatically, and — just as importantly — what cannot.
+ * What can be checked automatically, per **edition**, and — just as importantly — what cannot.
  *
- * The rules are a maintained transcription of two published documents: a sentence on the schedule page
- * and an image linked from it. Three things about those documents can be checked by a machine, and they
- * are checked separately because they fail separately:
+ * The rules are maintained transcriptions of published documents: one sentence per year on the
+ * schedule page, and one image per year linked from beside it. Three things about each year can be
+ * checked by a machine, and they are checked separately because they fail separately:
  *
  * 1. **the table** — the linked image is byte-for-byte the one that was transcribed;
- * 2. **the parity claim** — the page still says brown in even weeks, grey in odd, *for the same year*;
- * 3. **the link** — the page still points at that same table, rather than at a new year's.
+ * 2. **the parity claim** — that year's section still says which bin goes out in which week parity;
+ * 3. **the link** — that section still points at the same table, rather than at a newer one.
  *
- * Each document's **representation** is checked before any of that: an image for the table, HTML for the
+ * ## Everything here is scoped to one year's section
+ *
+ * This is the correction AR-010 exists for. The original check matched the parity sentence **globally**
+ * across the page. When the operator added a 2027 section beside the 2026 one — changing nothing about
+ * 2026 — the global match found six facts instead of three and reported the untouched 2026
+ * transcription as `changed`, which withheld every household date in the product.
+ *
+ * So each year is judged on **that year's own publication**, as `household-publications.ts` reads the
+ * page: not by recognising statements, but by checking that each publication the page opens for the year
+ * still publishes exactly the text a person approved, completely and on its own, and nothing unapproved
+ * that bears on it. A year that is not on the page is
+ * `changed` for that year alone; a year whose publication is intact stays `verified` no matter how many
+ * other years appear beside it, in whatever order. A page that publishes anything about a year that the
+ * approval does not account for is `changed` for that year, because deciding whether the new text means
+ * the same would be inventing a rule.
+ *
+ * That module reads; this one attests. The reading is compared with **approved reference evidence** —
+ * the approved publication and its pinned digest, the pinned digest of the canonical parity claim, and
+ * the pinned table address — and with nothing else. New wording, a new table or a changed parity
+ * assignment is never approved here, and nothing at runtime adopts what the page now says: it can only
+ * fail to match, until a person reviews it and records a new approval.
+ *
+ * Each document's **representation** is checked before any of that: an image for a table, HTML for the
  * page. A digest establishes only that bytes match, so without this a response of the wrong type that
  * happened to carry the pinned bytes — from a proxy, an error endpoint, or a changed origin — would be
  * reported as a freshly verified schedule.
  *
- * Checking only the first would have been misleading in two ways a reviewer named exactly: the operator
- * could change the parity sentence while the image stayed put, or publish
- * `feiertagsverlegungen-2027.jpg` and leave the 2026 file exactly where it is — and a digest check of a
- * URL nobody links any more would keep answering "verified" about a document nobody is being shown.
- *
  * **What is not checked at all: later announcements.** The operator publishes per-holiday notices that
- * restate, and could in principle amend, a row of the annual table. They are free prose on a news page,
+ * restate, and could in principle amend, a row of an annual table. They are free prose on a news page,
  * and a parser guessing at them would be a machine inventing collection dates. They are a documented
- * human responsibility, and the transcription records how far they have been reviewed.
+ * human responsibility, and each transcription records how far they have been reviewed. Retrieving a
+ * page never advances that date.
  */
 
 /** The same deadline the calendar retrieval uses; a slow check must not hold a request open. */
@@ -52,17 +83,14 @@ export const MAX_TABLE_BYTES = 4 * 1024 * 1024;
 export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 
 /**
- * The representations each document may arrive as.
+ * How many same-origin, same-path hops a published document may take.
  *
- * Checked **before** anything is hashed or parsed, because a digest proves only that some bytes match —
- * not that they are the document they were taken from. A proxy, an error page or a changed origin can
- * serve a representation that happens to contain the pinned bytes or the expected phrases, and calling
- * that "verified" would describe the transcription as freshly checked against something it never saw.
- *
- * `image/jpg` is not a registered type, but it is common enough in the wild that refusing it would report
- * a source change where there is none; both name the same representation.
+ * The operator serves every static document from a stable path and redirects it to the same path
+ * carrying a `cid` fingerprint, so one hop is the norm and a bounded few leave room for it to add
+ * another without an outage. Unbounded following is what turns a municipal redirect into somebody
+ * else's request.
  */
-export const TABLE_MEDIA_TYPES = ['image/jpeg', 'image/jpg'] as const;
+export const MAX_REDIRECTS = 3;
 
 export const PAGE_MEDIA_TYPES = ['text/html', 'application/xhtml+xml'] as const;
 
@@ -114,7 +142,16 @@ interface Retrieved {
 type Retrieval = Retrieved | { readonly ok: false };
 
 /**
- * One bounded, origin-pinned retrieval.
+ * One bounded, origin-pinned retrieval that may follow the operator's own fingerprint redirect.
+ *
+ * Redirects are followed **manually** so every hop is inspected rather than trusted. A target must be
+ * absolute-resolvable, keep HTTPS, keep the exact approved hostname and port, **and keep the same
+ * pathname** — the operator's redirect only ever adds its volatile `cid` query to the identical path.
+ * Anything that moves to a different document is refused rather than followed, which keeps "the table
+ * we pinned" and "the bytes we hashed" the same statement.
+ *
+ * The deadline spans the whole chain rather than resetting per hop, so a sequence of individually fast
+ * responses cannot add up to an unbounded wait.
  *
  * Every failure is the same answer — it could not be read — because that is all a failed fetch says. It
  * is never an assertion about the document's content.
@@ -145,33 +182,77 @@ const retrieve = async (
   }, VERIFICATION_DEADLINE_MS);
 
   try {
-    const response = await fetchImpl(parsed.toString(), {
-      redirect: 'error',
-      signal: controller.signal,
-    });
+    const visited = new Set<string>([parsed.toString()]);
+    let current = parsed;
 
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const response = await fetchImpl(current.toString(), {
+        redirect: 'manual',
+        signal: controller.signal,
+      });
 
-      return { ok: false };
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+
+        await response.body?.cancel().catch(() => undefined);
+
+        if (location === null) {
+          return { ok: false };
+        }
+
+        let next: URL;
+
+        try {
+          next = new URL(location, current);
+        } catch {
+          return { ok: false };
+        }
+
+        /*
+         * Same origin and the **same document**. A hop that changes the path is a different resource,
+         * whatever it contains, and following it would let the pinned digest describe something the
+         * manifest never named.
+         */
+        if (!isApprovedOrigin(next) || next.pathname !== parsed.pathname) {
+          return { ok: false };
+        }
+
+        if (visited.has(next.toString())) {
+          return { ok: false };
+        }
+
+        visited.add(next.toString());
+        current = next;
+
+        continue;
+      }
+
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+
+        return { ok: false };
+      }
+
+      const mediaType = mediaTypeOf(response);
+
+      if (mediaType === null || !accepted.includes(mediaType)) {
+        /*
+         * Not the document this check is about. Refused before the body is read, and reported as "could
+         * not be checked" rather than as a change: a wrong representation says nothing about whether the
+         * operator altered the rules, only that this response did not establish anything.
+         */
+        await response.body?.cancel().catch(() => undefined);
+
+        return { ok: false };
+      }
+
+      const body = await response.arrayBuffer();
+
+      return body.byteLength > maxBytes ? { ok: false } : { ok: true, body };
     }
 
-    const mediaType = mediaTypeOf(response);
-
-    if (mediaType === null || !accepted.includes(mediaType)) {
-      /*
-       * Not the document this check is about. Refused before the body is read, and reported as "could
-       * not be checked" rather than as a change: a wrong representation says nothing about whether the
-       * operator altered the rules, only that this response did not establish anything.
-       */
-      await response.body?.cancel().catch(() => undefined);
-
-      return { ok: false };
-    }
-
-    const body = await response.arrayBuffer();
-
-    return body.byteLength > maxBytes ? { ok: false } : { ok: true, body };
+    // More hops than the chain is allowed. Treated as unreadable, never as a change.
+    return { ok: false };
   } catch {
     return { ok: false };
   } finally {
@@ -179,104 +260,81 @@ const retrieve = async (
   }
 };
 
-/**
- * The operator's parity claim, reduced to the three facts it makes.
- *
- * Deliberately **not** a digest of the page: a page carries navigation, campaigns and cookie notices
- * that change weekly, and a fingerprint of all that would cry wolf until nobody looked. This extracts
- * the year the rule is stated for and which bin each week parity carries, and fingerprints only those.
- * A cosmetic edit leaves it identical; changing the rule, or the year it applies to, does not.
- */
-export const parityClaimOf = (pageHtml: string): string | null => {
-  const text = pageHtml
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .toLowerCase()
-    .split(/\s+/)
-    .join(' ');
+/** The canonical form a pinned parity digest is taken over. */
+export const canonicalParityClaim = (claim: {
+  readonly year: number;
+  readonly even: string;
+  readonly odd: string;
+}): string => `gilt-fuer:${claim.year}|geraden:${claim.even}|ungeraden:${claim.odd}`;
 
-  const years = [...text.matchAll(/gilt für (\d{4})/g)].map((match) => `gilt-fuer:${match[1]}`);
-  const parity = [
-    ...text.matchAll(
-      /in (geraden|ungeraden) kalenderwochen:\s*abfuhr(?: der)? (braune|grauen) tonne/g,
-    ),
-  ].map((match) => `${match[1]}:${match[2]}`);
-
-  // Both halves of the rule must be found, or the page no longer states what was transcribed from it.
-  return parity.length < 2 ? null : [...years, ...parity].join('|');
-};
-
-/** Every `feiertagsverlegungen-*.jpg` the page links, so a new year's table is visible as a new URL. */
-export const linkedTableUrlsOf = (pageHtml: string): string[] => [
-  ...new Set(
-    [...pageHtml.matchAll(/https:\/\/[^"'\s<>]*feiertagsverlegungen[^"'\s<>]*/gi)].map(
-      (match) => match[0],
-    ),
-  ),
-];
-
-export interface VerifyHouseholdRuleSourceOptions {
-  readonly fetch?: FetchLike;
-  readonly expectedTableDigest?: string;
-  readonly expectedParityDigest?: string;
-  readonly tableUrl?: string;
-  readonly pageUrl?: string;
+export interface EditionChecksInput {
+  readonly source: KoblenzEditionSource;
+  readonly tableBody: ArrayBuffer | null;
+  /** The page's reading for this edition; `null` when the page could not be read at all. */
+  readonly page: EditionReading | null;
 }
 
 /**
- * Runs the three checks and reports each one.
+ * The three checks for one edition: the reading of the page attested against the approved evidence.
  *
- * Deliberately total: no failure throws. The caller is answering a request for rules that were already
- * transcribed, and being unable to *check* a source is not a reason to withhold them — it is a reason to
- * say they could not be checked.
+ * - `table` — the table's bytes match the digest of the document a person transcribed.
+ * - `parityRule` — every publication opened for this year states its approved introduction and both
+ *   rule lines itself, the rule they state still produces the pinned parity digest, and nothing
+ *   unapproved bearing on the rule is attributed to this year.
+ * - `tableLink` — the approved link to the pinned table is offered for this year by current content (not
+ *   archive), and nothing unapproved bearing on the table — another table, a replacement, a cancelled
+ *   link — is attributed to this year.
+ *
+ * Both page checks also require the approved publication text itself to match its pinned digest, so the
+ * reference evidence cannot be edited without the edit being visible in review.
+ *
+ * Absence of contradicting evidence is never enough on its own: each page check needs its approved
+ * evidence positively present.
  */
-export const verifyHouseholdRuleSource = async ({
-  fetch: fetchImpl = systemFetch,
-  expectedTableDigest = KOBLENZ_HOUSEHOLD_TABLE_DIGEST,
-  expectedParityDigest = KOBLENZ_PARITY_CLAIM_DIGEST,
-  tableUrl = KOBLENZ_HOUSEHOLD_TABLE_URL,
-  pageUrl = KOBLENZ_SCHEDULE_PAGE_URL,
-}: VerifyHouseholdRuleSourceOptions = {}): Promise<HouseholdRuleChecks> => {
-  const [table, page] = await Promise.all([
-    retrieve(tableUrl, fetchImpl, MAX_TABLE_BYTES, TABLE_MEDIA_TYPES),
-    retrieve(pageUrl, fetchImpl, MAX_PAGE_BYTES, PAGE_MEDIA_TYPES),
-  ]);
+export const checksForEdition = ({
+  source,
+  tableBody,
+  page,
+}: EditionChecksInput): HouseholdRuleChecks => {
+  const table: RuleVerification =
+    tableBody === null
+      ? 'unverified'
+      : sha256(new Uint8Array(tableBody)) === source.tableDigest
+        ? 'verified'
+        : 'changed';
 
-  const tableCheck: RuleVerification = !table.ok
-    ? 'unverified'
-    : sha256(new Uint8Array(table.body)) === expectedTableDigest
-      ? 'verified'
-      : 'changed';
-
-  if (!page.ok) {
-    return { table: tableCheck, parityRule: 'unverified', tableLink: 'unverified' };
+  if (page === null) {
+    return { table, parityRule: 'unverified', tableLink: 'unverified' };
   }
 
-  const html = new TextDecoder('utf-8').decode(page.body);
-  const claim = parityClaimOf(html);
-  const linked = linkedTableUrlsOf(html);
+  const approvalIntact = approvedPublicationDigest(source) === source.publicationDigest;
+  const bears = (check: 'parityRule' | 'tableLink') =>
+    page.unaccounted.some((evidence) => evidence.checks.includes(check));
+  const parityStated =
+    page.parityClaim !== null &&
+    sha256(canonicalParityClaim(page.parityClaim)) === source.parityClaimDigest;
 
   return {
-    table: tableCheck,
-    /*
-     * A page that no longer states the rule at all is `changed`, not `unverified`: it was read, and what
-     * was transcribed from it is not there any more.
-     */
+    table,
     parityRule:
-      claim === null ? 'changed' : sha256(claim) === expectedParityDigest ? 'verified' : 'changed',
-    /*
-     * The transcribed table must still be the one the page offers. A page linking a different table —
-     * next year's, typically — has moved on, whatever the old file still contains.
-     */
-    tableLink: linked.length === 0 ? 'changed' : linked.includes(tableUrl) ? 'verified' : 'changed',
+      approvalIntact &&
+      !page.missing.some((role) => role === 'opener' || role === 'even' || role === 'odd') &&
+      parityStated &&
+      !bears('parityRule')
+        ? 'verified'
+        : 'changed',
+    tableLink:
+      approvalIntact && !page.missing.includes('table') && !bears('tableLink')
+        ? 'verified'
+        : 'changed',
   };
 };
 
 /**
- * One word for the three checks, for a client that shows a single state.
+ * One word for one edition's three checks.
  *
- * `changed` dominates, because one changed document is enough to make the transcription out of date, and
- * `verified` requires all three: saying "verified" while one check could not run would describe the
+ * `changed` dominates, because one changed document is enough to make that transcription out of date,
+ * and `verified` requires all three: saying "verified" while one check could not run would describe the
  * schedule as freshly verified when only part of it was.
  */
 export const overallVerification = (checks: HouseholdRuleChecks): RuleVerification => {
@@ -289,28 +347,83 @@ export const overallVerification = (checks: HouseholdRuleChecks): RuleVerificati
   return states.every((state) => state === 'verified') ? 'verified' : 'unverified';
 };
 
+export interface VerifyHouseholdRuleSourceOptions {
+  readonly fetch?: FetchLike;
+  readonly editionSources?: readonly KoblenzEditionSource[];
+  readonly pageUrl?: string;
+}
+
+/**
+ * Runs the three checks for every edition and reports each edition separately.
+ *
+ * The schedule page is fetched **once** for all of them: it is one shared resource carrying every
+ * year's section, and fetching it per edition would multiply requests against a municipal host for no
+ * extra evidence.
+ *
+ * Deliberately total: no failure throws. The caller is answering a request for rules that were already
+ * transcribed, and being unable to *check* a source is not a reason to withhold them — it is a reason
+ * to say they could not be checked.
+ */
+export const verifyHouseholdRuleSource = async ({
+  fetch: fetchImpl = systemFetch,
+  editionSources = KOBLENZ_EDITION_SOURCES,
+  pageUrl = KOBLENZ_SCHEDULE_PAGE_URL,
+}: VerifyHouseholdRuleSourceOptions = {}): Promise<ReadonlyMap<string, HouseholdRuleChecks>> => {
+  const [page, ...tables] = await Promise.all([
+    retrieve(pageUrl, fetchImpl, MAX_PAGE_BYTES, PAGE_MEDIA_TYPES),
+    ...editionSources.map((source) =>
+      retrieve(source.tableUrl, fetchImpl, MAX_TABLE_BYTES, source.tableMediaTypes),
+    ),
+  ]);
+
+  const reading = page.ok
+    ? readPublications(new TextDecoder('utf-8').decode(page.body), editionSources, pageUrl)
+    : null;
+
+  return new Map(
+    editionSources.map((source, index) => [
+      source.editionId,
+      checksForEdition({
+        source,
+        tableBody: tables[index]?.ok === true ? tables[index].body : null,
+        page: reading === null ? null : (reading.get(source.editionId) ?? null),
+      }),
+    ]),
+  );
+};
+
 export interface HouseholdRulesOptions {
   readonly fetch?: FetchLike;
   readonly clock?: Clock;
 }
 
 /**
- * The Koblenz household rules with the verification state established at read time.
+ * The Koblenz household rule editions with each one's verification state established at read time.
  *
- * `checkedAt` is the moment the checks ran, not the moment the transcription was made: a client showing
- * "checked at" is saying how current the *check* is. How current the reading is, is the revision and the
- * date through which announcements were reviewed.
+ * `checkedAt` is the moment the checks ran, not the moment any transcription was made: a client showing
+ * "checked at" is saying how current the *check* is. How current the reading is, is each edition's
+ * revision and the date through which announcements were reviewed.
  */
 export const getKoblenzHouseholdRules = async ({
   fetch: fetchImpl = systemFetch,
   clock = systemClock,
 }: HouseholdRulesOptions = {}): Promise<HouseholdCollectionRules> => {
-  const checks = await verifyHouseholdRuleSource({ fetch: fetchImpl });
+  const checksByEdition = await verifyHouseholdRuleSource({ fetch: fetchImpl });
+
+  const editions: HouseholdRuleEdition[] = KOBLENZ_HOUSEHOLD_EDITIONS.map((edition) => {
+    const checks = checksByEdition.get(edition.editionId) ?? {
+      table: 'unverified',
+      parityRule: 'unverified',
+      tableLink: 'unverified',
+    };
+
+    return { ...edition, checks, verification: overallVerification(checks) };
+  });
 
   return {
-    ...KOBLENZ_HOUSEHOLD_RULES,
+    providerId: KOBLENZ_PROVIDER_ID,
+    cityId: KOBLENZ_CITY_ID,
+    editions,
     checkedAt: clock.now().toISOString(),
-    checks,
-    verification: overallVerification(checks),
   };
 };

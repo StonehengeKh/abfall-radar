@@ -232,7 +232,7 @@ Provider failures are explicit. Fallback or cached data carries a freshness stat
 silently presented as current official data.
 
 `packages/data-providers` has two entry points, because the browser extension resolves its root while
-official ingestion needs Node built-ins and a calendar parser:
+official ingestion needs Node built-ins, a calendar parser, and an HTML parser:
 
 | Entry | Contains |
 | --- | --- |
@@ -240,9 +240,22 @@ official ingestion needs Node built-ins and a calendar parser:
 | `@abfall-radar/data-providers/node` | Retrieval, parsing, hashing, caching, and official municipal adapters. |
 
 The root barrel never re-exports anything under `src/node/`, and a test asserts that by walking the
-root export's import graph. A new municipal adapter belongs under the `./node` subpath in its own
+root export's import graph — both that the root reaches only browser-safe packages, and that
+`node-ical`, `node:crypto` and `parse5` really are reachable behind the `./node` subpath, so the first
+assertion cannot pass vacuously. A new municipal adapter belongs under the `./node` subpath in its own
 folder, holding that municipality's names, URLs, and mappings; the retrieval, caching, identity, and
 normalization modules stay manifest-driven and location-neutral.
+
+`src/node/html/` reads an HTML document with `parse5` and knows nothing about any municipality, year or
+kind of waste: element visibility, and the lines a reader is shown, in document order — the words of
+each line as a browser shows them, the block and ancestors it sits in, and the typed references
+(hyperlinks and embedded documents) shown on it, each with its complete label and its target resolved
+against the document's base URL. It has no notion of a claim or a publication; which year's section a
+line belongs to, which publications the page opens and where each ends, which content is archive, what a
+person approved, and what the approval does not account for is the municipal adapter's own concern — for Koblenz, `koblenz/household-publications.ts`, attested against the approved
+publication and the other pinned evidence in `koblenz/household-verification.ts`. An adapter asks these
+questions and supplies its own approvals and boundaries; it does not re-implement them, and this is not
+a general provider framework ([ADR 0008](../decisions/0008-source-editions-and-refresh.md)).
 
 Retrieval reads an exact allowlisted URL from a server-owned manifest. No request parameter, header, or
 body may reach it, so the server-controlled catalogue remains the whole security model rather than one

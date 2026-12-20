@@ -20,10 +20,11 @@ import { useHouseholdSchedule } from './use-household-schedule';
 
 const SELECTION = { providerId: 'koblenz-servicebetrieb', serviceAreaId: 'koblenz-neuendorf' };
 
-const RULES: HouseholdRules = {
-  providerId: 'koblenz-servicebetrieb',
-  cityId: 'koblenz',
+const EDITION = {
+  editionId: 'koblenz-2026',
+  weekYear: 2026,
   coverage: { from: '2026-01-01', to: '2026-12-26' },
+  replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
   parity: { even: 'bio', odd: 'residual' },
   replacements: [{ nominalDate: '2026-03-30', actualDate: '2026-03-28', reason: 'Karfreitag' }],
   source: {
@@ -35,10 +36,16 @@ const RULES: HouseholdRules = {
     timeZone: 'Europe/Berlin',
   },
   revision: '2026.1',
-  checkedAt: '2026-09-23T08:00:00.000Z',
   announcementsReviewedThrough: '2026-09-23',
   checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
   verification: 'verified',
+} as const satisfies HouseholdRules['editions'][number];
+
+const RULES: HouseholdRules = {
+  providerId: 'koblenz-servicebetrieb',
+  cityId: 'koblenz',
+  editions: [EDITION],
+  checkedAt: '2026-09-23T08:00:00.000Z',
 };
 
 /** A store backed by a plain record, so a test states what was remembered rather than mocking storage. */
@@ -258,8 +265,13 @@ describe('a changed transcription', () => {
   it('is reported as ready so the surface can explain it, and the page withholds the dates', async () => {
     const changed: HouseholdRules = {
       ...RULES,
-      verification: 'changed',
-      checks: { ...RULES.checks, table: 'changed' },
+      editions: [
+        {
+          ...EDITION,
+          verification: 'changed',
+          checks: { ...EDITION.checks, table: 'changed' },
+        },
+      ],
     };
     const { result } = render(
       { gateway: gatewayWith({ ok: true, data: { data: changed } }).gateway },
@@ -277,7 +289,16 @@ describe('a changed transcription', () => {
      */
     const state = result.current.state;
 
-    expect(state.status === 'ready' && state.rules.verification).toBe('changed');
+    /*
+     * The verdict now travels on the calculation rather than the rule set, because a rule set can hold
+     * one sound edition beside one that changed. What a surface reads is the verdict for the range it
+     * asked about, and the period the calculation refused to speak for.
+     */
+    expect(state.status === 'ready' && state.schedule.verification).toBe('changed');
+    expect(state.status === 'ready' && state.schedule.collections).toEqual([]);
+    expect(
+      state.status === 'ready' && state.schedule.withheld.map((period) => period.reason),
+    ).toEqual(['source_changed']);
   });
 });
 

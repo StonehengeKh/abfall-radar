@@ -1,4 +1,12 @@
-import { formatCalendarDate, formatInstant, type Locale } from '@abfall-radar/schedule-format';
+import {
+  announcementsReviewedThroughFor,
+  formatCalendarDate,
+  formatCalendarPeriod,
+  formatInstant,
+  type Locale,
+  uncoveredNoticeKind,
+  withheldNoticeKind,
+} from '@abfall-radar/schedule-format';
 import { AlertTriangle, Loader2, RotateCcw } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DashboardView } from '@/src/features/dashboard/dashboard-view';
@@ -235,33 +243,97 @@ function Popup({ settingsState }: { readonly settingsState: ReturnType<typeof us
   });
 
   /**
-   * What the popup says about the calculated bins, in one line beside the schedule.
+   * What the popup says about the calculated bins, beside the schedule.
    *
-   * Ordered by how much it changes what a person should do: a transcription the operator has moved on
-   * from comes first, because those dates are withheld entirely; then a source that could not be checked;
-   * then where the published rules stop. Silent when there is nothing to qualify.
+   * Ordered by how much it changes what a person should do: periods withheld because a source has
+   * moved on, or because two sources contradict each other, come first — those dates are not on screen
+   * at all; then a source that could not be checked; then where the published rules stop or skip.
+   *
+   * Each withheld or uncovered period names its own days. The dates from the intact editions are in
+   * the list above, so an undated "these dates are not current" would be read against a list that
+   * still has dates in it, and somebody would have no way to tell which of them it meant. Empty when
+   * there is nothing to qualify.
    */
-  const householdNotice = ((): string | null => {
+  const householdNotices = ((): string[] => {
     if (household.status === 'unavailable') {
-      return household.retryable ? messages.household.unavailable : messages.household.notOffered;
+      return [household.retryable ? messages.household.unavailable : messages.household.notOffered];
     }
 
     if (household.status !== 'ready') {
-      return null;
+      return [];
     }
 
-    if (household.rules.verification === 'changed') {
-      return messages.household.changed;
+    const { schedule } = household;
+    const notices = schedule.withheld.map((period) =>
+      messages.household[withheldNoticeKind(period.reason)](
+        formatCalendarPeriod(locale, period.from, period.to),
+      ),
+    );
+
+    if (schedule.verification === 'unverified') {
+      notices.push(messages.household.unverified);
     }
 
-    if (household.rules.verification === 'unverified') {
-      return messages.household.unverified;
+    if (!schedule.limitedCoverage) {
+      return notices;
     }
 
-    return household.schedule.limitedCoverage
-      ? messages.household.limitedCoverage(formatCalendarDate(locale, household.rules.coverage.to))
-      : null;
+    /*
+     * Where the rules stop, or where they skip — asked once per uncovered period.
+     *
+     * Different statements: a later edition on the far side of a hole puts its dates on screen, and
+     * "the operator has published nothing after the 26th" would contradict them. One range can hold
+     * both a hole and a horizon, so neither can stand for the whole answer. The horizon sentence names
+     * `publishedThrough`, the end of the whole published record, rather than `coveredThrough`, which
+     * stops at the first hole.
+     *
+     * `uncoveredNoticeKind` places each period from where it sits *and* from whether a moved
+     * collection lands in it, in one answer shared with the web panel. Asked in sequence, both clients
+     * reached the horizon sentence first and printed it beside an arriving date the same way.
+     */
+    const horizon = schedule.publishedThrough;
+
+    for (const gap of schedule.uncoveredRanges) {
+      const notice = uncoveredNoticeKind(gap, horizon);
+
+      if (horizon !== null && (notice === 'horizon' || notice === 'horizonWithArrivals')) {
+        const date = formatCalendarDate(locale, horizon);
+
+        notices.push(
+          notice === 'horizonWithArrivals'
+            ? messages.household.limitedCoverageWithArrivals(date)
+            : messages.household.limitedCoverage(date),
+        );
+
+        continue;
+      }
+
+      notices.push(
+        (notice === 'gapWithArrivals'
+          ? messages.household.coverageGapWithArrivals
+          : messages.household.coverageGap)(formatCalendarPeriod(locale, gap.from, gap.to)),
+      );
+    }
+
+    return notices;
   })();
+
+  /**
+   * The published table behind each edition the dates on screen rest on.
+   *
+   * The popup showed the official calendar's source and said nothing about where the **calculated**
+   * dates came from, which left its most qualified figures as the only ones nobody could follow back
+   * to a document. One link per applicable edition, labelled with that edition's year, because two
+   * published tables can stand behind one window and "the source" would name neither.
+   */
+  const householdSources =
+    household.status !== 'ready'
+      ? []
+      : household.schedule.applicableEditions.map((edition) => ({
+          editionId: edition.editionId,
+          href: edition.replacementsSourceUrl,
+          label: messages.household.sourceLink(String(edition.weekYear)),
+        }));
 
   /**
    * What the calculated dates are standing on, said in the state where everything worked too.
@@ -282,12 +354,26 @@ function Popup({ settingsState }: { readonly settingsState: ReturnType<typeof us
     household.status !== 'ready'
       ? []
       : [
-          messages.household.sourceChecked[household.rules.verification](
+          messages.household.sourceChecked[household.schedule.verification](
             `${formatInstant(locale, household.rules.checkedAt)} UTC`,
           ),
-          messages.household.announcementsReviewed(
-            formatCalendarDate(locale, household.rules.announcementsReviewedThrough),
-          ),
+          ...(() => {
+            /*
+             * The oldest reading across the editions on screen. Two transcriptions made at different
+             * times do not average into a newer one: the earliest is the honest bound.
+             */
+            const reviewedThrough = announcementsReviewedThroughFor(
+              household.schedule.applicableEditions,
+            );
+
+            return reviewedThrough === null
+              ? []
+              : [
+                  messages.household.announcementsReviewed(
+                    formatCalendarDate(locale, reviewedThrough),
+                  ),
+                ];
+          })(),
         ];
 
   /**
@@ -612,8 +698,9 @@ function Popup({ settingsState }: { readonly settingsState: ReturnType<typeof us
   return (
     <DashboardView
       view={view}
-      householdNotice={householdNotice}
+      householdNotices={householdNotices}
       householdProvenance={householdProvenance}
+      householdSources={householdSources}
       /*
        * Withheld unless the rules were read and still match what was transcribed. `changed` means the
        * operator has published something else, so these dates would be plausible and wrong.

@@ -138,11 +138,12 @@ export const useHousehold = ({
 };
 
 /**
- * Whether calculated collections may be shown at all.
+ * The calculated collections a surface may show.
  *
- * `changed` is the one verification state that means "these would be plausible and wrong": the operator
- * has published something other than what was transcribed, so the dates are withheld everywhere — the
- * dashboard, the list and the reminder — and the surface says why instead.
+ * Withholding happens inside the calculation now, and per edition: a year whose published source the
+ * operator has moved on from produces no dates, while the years beside it still do. Gating the whole
+ * schedule here would throw away a verified year because an unrelated one changed — which is exactly
+ * what happened when the operator published 2027 next to an untouched 2026.
  */
 export const calculatedToShow = (state: HouseholdState): HouseholdScheduleResult | null =>
-  state.status === 'ready' && state.rules.verification !== 'changed' ? state.schedule : null;
+  state.status === 'ready' ? state.schedule : null;

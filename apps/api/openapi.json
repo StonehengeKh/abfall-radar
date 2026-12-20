@@ -1683,36 +1683,44 @@
         "additionalProperties": false,
         "description": "Where the rules were transcribed from. `replacementsSourceUrl` is the document carrying the holiday table — for Koblenz an image, which is why this is a maintained transcription rather than an extraction."
       },
-      "HouseholdRules": {
+      "DateRange": {
         "type": "object",
         "properties": {
-          "providerId": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "additionalProperties": false,
+        "description": "An inclusive run of calendar dates. `from` is never after `to`."
+      },
+      "HouseholdRuleEdition": {
+        "type": "object",
+        "properties": {
+          "editionId": {
             "type": "string",
             "minLength": 1
           },
-          "cityId": {
-            "type": "string",
-            "minLength": 1
+          "weekYear": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           },
           "coverage": {
-            "type": "object",
-            "properties": {
-              "from": {
-                "type": "string",
-                "format": "date",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
-              },
-              "to": {
-                "type": "string",
-                "format": "date",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
-              }
-            },
-            "required": [
-              "from",
-              "to"
-            ],
-            "additionalProperties": false
+            "$ref": "#/components/schemas/DateRange"
+          },
+          "replacementAuthority": {
+            "$ref": "#/components/schemas/DateRange"
           },
           "parity": {
             "$ref": "#/components/schemas/WeekParityRule"
@@ -1730,10 +1738,75 @@
             "type": "string",
             "minLength": 1
           },
+          "announcementsReviewedThrough": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/HouseholdRuleChecks"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/RuleVerification"
+          }
+        },
+        "required": [
+          "editionId",
+          "weekYear",
+          "coverage",
+          "replacementAuthority",
+          "parity",
+          "replacements",
+          "source",
+          "revision",
+          "announcementsReviewedThrough",
+          "checks",
+          "verification"
+        ],
+        "additionalProperties": false,
+        "description": "The rules the operator published for one **ISO week-year**, with their own source, coverage and verification.\n\n`weekYear` is the ISO week-year the parity governs, **not** the calendar year. A nominal collection date selects its edition by the ISO week-year of that date, which is how a date in the final week of December can still be governed by the outgoing year: 2027-01-01 lies in ISO 2026-W53. Selecting by calendar year would apply the next edition a week early.\n\nEditions are verified independently. A newly published year says nothing about the year before it, and must never cause its dates to be withheld.\n\nA replacement published in one edition may move a nominal date governed by another — operators publish the New Year row in the arriving year's table. A client therefore looks replacements up across every edition by nominal date, and still applies at most one per nominal date.\n\n`replacementAuthority` is which nominal dates this edition’s **table** accounts for, and it is not `coverage`. `coverage` is the period the parity rule governs; this is the period the holiday table is a complete statement for. Inside it, a nominal date with no row is one the operator collects normally. Outside it, the same absence means nothing at all, and a client must withhold the date rather than present an assumed collection — which is exactly what the week straddling New Year requires, because the outgoing edition governs its bins while the arriving edition’s table is the only document that says whether they move.\n\nTwo editions may both be authoritative for the same days where published tables overlap. They are then required to agree; a disagreement withholds the date."
+      },
+      "HouseholdRules": {
+        "type": "object",
+        "properties": {
+          "providerId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cityId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "editions": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HouseholdRuleEdition"
+            }
+          },
           "checkedAt": {
             "type": "string",
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/DateRange"
+          },
+          "parity": {
+            "$ref": "#/components/schemas/WeekParityRule"
+          },
+          "replacements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionDateReplacement"
+            }
+          },
+          "source": {
+            "$ref": "#/components/schemas/HouseholdRuleSource"
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1
           },
           "announcementsReviewedThrough": {
             "type": "string",
@@ -1750,18 +1823,11 @@
         "required": [
           "providerId",
           "cityId",
-          "coverage",
-          "parity",
-          "replacements",
-          "source",
-          "revision",
-          "checkedAt",
-          "announcementsReviewedThrough",
-          "checks",
-          "verification"
+          "editions",
+          "checkedAt"
         ],
         "additionalProperties": false,
-        "description": "The municipal rules a client calculates household collections from, for one provider and one period.\n\n`coverage` is a hard boundary: the operator publishes holiday replacements one year at a time, so beyond `coverage.to` nothing is known about whether a week is moved. A client must report limited coverage there rather than extending the parity rule."
+        "description": "The municipal rules a client calculates household collections from, as one edition per published ISO week-year.\n\nEach edition carries its own `coverage`, which is a hard boundary: the operator publishes holiday replacements one year at a time, so beyond the covered period nothing is known about whether a week is moved. A client reports limited coverage there rather than extending a parity rule — the rule is stated per year and can be inverted between years.\n\nThere is deliberately no schedule-wide parity, coverage or verification. A single verdict across every edition would let a newly published year speak for the one a household is living in.\n\n`coverage`, `parity`, `replacements`, `source`, `revision`, `announcementsReviewedThrough`, `checks` and `verification` appear at the top level **only for clients built before editions existed**, and are deprecated. They project one single edition — the one governing the day the response was built — with its coverage narrowed to the period that edition’s own parity rule and own table both support, so a legacy client calculates correct dates and reports limited coverage beyond them. They are never a blend of several editions, and a client that understands `editions` must ignore them."
       },
       "HouseholdRulesResponse": {
         "type": "object",
@@ -1948,7 +2014,7 @@
         "tags": [
           "Providers"
         ],
-        "description": "Returns the rules a client calculates Bioabfall and Restabfall collections from: which bin an even and an odd ISO calendar week carries, the published table of holiday date replacements, and the period those replacements are complete for.\n\nThis endpoint serves **rules, not dates**. The operator publishes no calendar for these two bins and no per-address weekday — the weekday comes from the household and stays on the client, so nothing here identifies an address.\n\nThe rules are a maintained transcription of the operator's own publications, one of which is an image. `verification` reports whether that published document still matches the digest recorded when it was transcribed, so a client can refuse to present dates from a transcription the operator has moved on from. It is not evidence of a rule being wrong when it says `unverified`: that only means the document could not be retrieved.\n\nA provider that publishes an official calendar for these bins, or for which no rules have been transcribed, answers `404`. That is a statement that this API cannot calculate them, never a reason for a client to invent them.",
+        "description": "Returns the rules a client calculates Bioabfall and Restabfall collections from: which bin an even and an odd ISO calendar week carries, the published table of holiday date replacements, and the period those replacements are complete for.\n\nThis endpoint serves **rules, not dates**. The operator publishes no calendar for these two bins and no per-address weekday — the weekday comes from the household and stays on the client, so nothing here identifies an address.\n\nThe rules arrive as one **edition per ISO week-year**, because an operator republishes them yearly and may change them when it does. A client selects the edition by the ISO week-year of the date it is calculating, never by the calendar year and never by extrapolating a neighbouring edition: a 53-week year can invert the following year’s parity, so applying the wrong edition produces plausible, confidently wrong dates.\n\nEach edition is a maintained transcription of the operator's own publications, one of which is an image, and each carries its own `verification`. That reports whether the documents behind **that** edition still match the digests recorded when it was transcribed, so a client can withhold the dates of one year while still presenting another's. It is not evidence of a rule being wrong when it says `unverified`: that only means the document could not be retrieved.\n\nA provider that publishes an official calendar for these bins, or for which no rules have been transcribed, answers `404`. That is a statement that this API cannot calculate them, never a reason for a client to invent them.\n\nFor compatibility with clients built before editions existed, the response also carries a **deprecated** single-edition projection at the top level. It projects one edition — the one governing the day of the read — over the period that edition alone can justify, and is never a blend of several. A client that understands `editions` ignores it.",
         "parameters": [
           {
             "schema": {
@@ -2000,6 +2066,16 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The official source was reached but is unusable — an unexpected content type, an oversized body, a parse failure, a calendar zone that is missing, duplicated, malformed, or not the expected one, an unmapped event summary, or an entry that cannot produce a valid event — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamSourceInvalidProblem"
                 }
               }
             }

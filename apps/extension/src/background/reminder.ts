@@ -290,20 +290,35 @@ const dueHouseholdCollections = async (
 
   const result = await gateway.getHouseholdRules(setup.providerId);
 
-  if (!result.ok || result.data.verification === 'changed') {
-    // Unreadable says nothing, and `changed` says the transcription is out of date. Neither may produce
-    // a notification: an unprompted message naming a day somebody should act on must not be a guess.
+  if (!result.ok) {
+    // Unreadable says nothing at all, and an unprompted message naming a day somebody should act on
+    // must never be a guess.
     return [];
   }
 
   const rules = result.data;
-  const today = deriveLocalDate(rules.source.timeZone, now);
+  /*
+   * The zone comes from the rules rather than from the device, because a collection day is a date in the
+   * operator's zone.
+   *
+   * Every edition must agree on it. Taking the first one's would be an assumption nothing enforces, and
+   * the day a provider published two zones it would silently pick one: a reminder is unprompted and
+   * tells someone to act, so disagreement says nothing rather than guessing which half is right.
+   */
+  const zones = new Set(rules.editions.map((edition) => edition.source.timeZone));
+  const timeZone = zones.size === 1 ? [...zones][0] : undefined;
+  const today = timeZone === undefined ? null : deriveLocalDate(timeZone, now);
 
   if (today === null) {
     return [];
   }
 
   const reminderDate = addCalendarDays(today, settings.reminderDaysBefore);
+  /*
+   * The calculation withholds per edition, so a date whose own year the operator has moved on from
+   * simply is not produced — while a neighbouring verified year still reminds. Checking one
+   * schedule-wide verdict here used to silence every reminder because some *other* year changed.
+   */
   const { collections } = householdCollectionsIn(rules, setup, {
     from: reminderDate,
     to: reminderDate,

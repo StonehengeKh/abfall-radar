@@ -572,10 +572,31 @@ export const CitiesResponseSchema = z.union([
  * Validated again here rather than forwarded: the popup calculates collection dates from this, and a
  * malformed replacement or a missing coverage bound would become a date somebody puts a bin out for.
  */
-export const HouseholdRulesSummarySchema = z.strictObject({
-  providerId: identifier(),
-  cityId: identifier(),
-  coverage: z.strictObject({ from: z.iso.date(), to: z.iso.date() }),
+const HouseholdDateRangeSchema = z
+  .strictObject({ from: z.iso.date(), to: z.iso.date() })
+  .refine((range) => range.from <= range.to, 'a date range must not end before it starts');
+
+export const HouseholdRuleEditionSummarySchema = z.strictObject({
+  editionId: identifier(),
+  /**
+   * The ISO week-year, not the calendar year.
+   *
+   * The popup selects an edition by the ISO week-year of each nominal date, which is the only
+   * selection that keeps the two bins alternating across a 53-week year. Picking by calendar year
+   * would apply an inverted parity a week early.
+   */
+  weekYear: z.number().int(),
+  coverage: HouseholdDateRangeSchema,
+  /**
+   * The nominal dates this edition's **table** accounts for, as distinct from the period its parity
+   * rule governs.
+   *
+   * Inside it a date with no row is one the operator collects normally; outside it the same absence
+   * says nothing. Carried across the worker boundary because the popup and the reminder both decide
+   * whether a date may be shown at all from it — a nominal date no table reaches is withheld rather
+   * than assumed, which is what keeps a public holiday from being announced as a collection day.
+   */
+  replacementAuthority: HouseholdDateRangeSchema,
   parity: z.strictObject({ even: WasteTypeSchema, odd: WasteTypeSchema }),
   replacements: z.array(
     z.strictObject({
@@ -593,7 +614,6 @@ export const HouseholdRulesSummarySchema = z.strictObject({
     timeZone: z.string().min(1),
   }),
   revision: z.string().min(1),
-  checkedAt: z.string().min(1),
   announcementsReviewedThrough: z.iso.date(),
   /** The three checks behind `verification`, so a surface can say what was actually established. */
   checks: z.strictObject({
@@ -603,6 +623,73 @@ export const HouseholdRulesSummarySchema = z.strictObject({
   }),
   verification: z.enum(['verified', 'unverified', 'changed']),
 });
+
+export const HouseholdRulesSummarySchema = z
+  .strictObject({
+    providerId: identifier(),
+    cityId: identifier(),
+    /** At least one; an empty list would calculate nothing while reporting success. */
+    editions: z.array(HouseholdRuleEditionSummarySchema).min(1),
+    checkedAt: z.string().min(1),
+  })
+  /**
+   * The same ambiguity refusal the HTTP boundary makes, repeated here on purpose.
+   *
+   * This boundary is crossed by a value that has already been validated once, and revalidating it is
+   * the repository's standing position: the popup turns this into dates somebody acts on. Two editions
+   * claiming one ISO week-year would make the bin depend on array order, which is not a failure any
+   * surface could notice.
+   */
+  .superRefine((rules, ctx) => {
+    const seenIds = new Set<string>();
+    const seenWeekYears = new Set<number>();
+
+    for (const [index, edition] of rules.editions.entries()) {
+      if (seenIds.has(edition.editionId) || seenWeekYears.has(edition.weekYear)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['editions', index],
+          message: 'two editions claim the same identity or ISO week-year',
+        });
+      }
+
+      seenIds.add(edition.editionId);
+      seenWeekYears.add(edition.weekYear);
+
+      /*
+       * One answer per nominal date within one table. A table that contradicts itself leaves nothing
+       * to disclose and no way to choose: this client takes the first matching row and the installed
+       * AR-009 one takes the last, so one response would put two different dates on two screens.
+       */
+      const assertedBy = new Map<string, string>();
+
+      for (const [row, replacement] of edition.replacements.entries()) {
+        if (
+          replacement.nominalDate < edition.replacementAuthority.from ||
+          replacement.nominalDate > edition.replacementAuthority.to
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['editions', index, 'replacements', row, 'nominalDate'],
+            message: 'a replacement lies outside the range its own table accounts for',
+          });
+        }
+
+        const asserted = `${replacement.actualDate}\u0000${replacement.reason}`;
+        const already = assertedBy.get(replacement.nominalDate);
+
+        if (already !== undefined && already !== asserted) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['editions', index, 'replacements', row, 'nominalDate'],
+            message: 'one table gives a nominal date two different replacements',
+          });
+        }
+
+        assertedBy.set(replacement.nominalDate, asserted);
+      }
+    }
+  });
 
 export type HouseholdRulesSummary = z.infer<typeof HouseholdRulesSummarySchema>;
 

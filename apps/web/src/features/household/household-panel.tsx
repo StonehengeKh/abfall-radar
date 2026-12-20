@@ -1,4 +1,11 @@
-import { formatCalendarDate, formatInstant } from '@abfall-radar/schedule-format';
+import {
+  announcementsReviewedThroughFor,
+  formatCalendarDate,
+  formatCalendarPeriod,
+  formatInstant,
+  uncoveredNoticeKind,
+  withheldNoticeKind,
+} from '@abfall-radar/schedule-format';
 import { useId, useState } from 'react';
 import type { StoredWeekday } from '@/src/adapters/household-setup-store';
 import type { HouseholdState } from '@/src/hooks/use-household-schedule';
@@ -38,6 +45,14 @@ export const HouseholdPanel = ({
   const copy = messages.household;
   const fieldId = useId();
   const hintId = useId();
+  /*
+   * The oldest reading across the editions on screen. Two editions transcribed at different times do
+   * not average into a newer one: what a person can rely on is the earliest of them.
+   */
+  const announcementsReviewedThrough =
+    state.status === 'ready'
+      ? announcementsReviewedThroughFor(state.schedule.applicableEditions)
+      : null;
   /** The weekday being chosen, before it is confirmed. Nothing is calculated from a draft. */
   const [draft, setDraft] = useState<StoredWeekday>(state.status === 'off' ? 1 : state.weekday);
   const [editing, setEditing] = useState(false);
@@ -155,20 +170,64 @@ export const HouseholdPanel = ({
           {state.status === 'ready' && (
             <div className="mt-3 flex flex-col gap-1 text-xs text-ar-text-muted">
               {/*
-                Where the published rules stop. Saying this is what keeps the empty space past the
-                coverage window from reading as "no collections".
+                One sentence per uncovered period, chosen by where that period sits in the published
+                record rather than by a single verdict over the whole answer.
+
+                `uncoveredNoticeKind` places the period from both of the facts that bear on it — where
+                it sits, and whether a moved collection lands in it — because asking those in sequence
+                is what printed "nothing is published beyond this" beside an arriving date. The horizon
+                sentence names `publishedThrough`, the end of the whole record, and not `coveredThrough`,
+                which stops at the first hole: with a 2028 edition on screen, "nothing published beyond
+                December 2026" is disproved by the list beside it. A hole names its own days, because a
+                period nobody published is only actionable if somebody can see which days it is.
               */}
-              {state.schedule.limitedCoverage && (
-                <p data-testid="household-coverage">
-                  {copy.limitedCoverage(formatCalendarDate(locale, state.rules.coverage.to))}
+              {state.schedule.uncoveredRanges.map((gap) => {
+                const horizon = state.schedule.publishedThrough;
+                const notice = uncoveredNoticeKind(gap, horizon);
+                const key = `${gap.from}:${gap.to}`;
+
+                if (
+                  horizon !== null &&
+                  (notice === 'horizon' || notice === 'horizonWithArrivals')
+                ) {
+                  const date = formatCalendarDate(locale, horizon);
+
+                  return (
+                    <p data-testid="household-coverage" key={key}>
+                      {notice === 'horizonWithArrivals'
+                        ? copy.limitedCoverageWithArrivals(date)
+                        : copy.limitedCoverage(date)}
+                    </p>
+                  );
+                }
+
+                return (
+                  <p data-testid="household-coverage-gap" key={key}>
+                    {(notice === 'gapWithArrivals'
+                      ? copy.coverageGapWithArrivals
+                      : copy.coverageGap)(formatCalendarPeriod(locale, gap.from, gap.to))}
+                  </p>
+                );
+              })}
+              {state.schedule.verification === 'unverified' && <p>{copy.unverified}</p>}
+              {/*
+                One alert per withheld period, each naming the days it covers and why they are missing.
+                The other editions' dates are on screen above, so an undated "these dates are not
+                current" would be read against a list that still has dates in it. A superseded table and
+                two sources contradicting each other are different events and are worded as such.
+              */}
+              {state.schedule.withheld.map((period) => (
+                <p
+                  className="text-ar-danger"
+                  data-testid="household-withheld"
+                  key={`${period.editionId}:${period.reason}`}
+                  role="alert"
+                >
+                  {copy[withheldNoticeKind(period.reason)](
+                    formatCalendarPeriod(locale, period.from, period.to),
+                  )}
                 </p>
-              )}
-              {state.rules.verification === 'unverified' && <p>{copy.unverified}</p>}
-              {state.rules.verification === 'changed' && (
-                <p className="text-ar-danger" role="alert">
-                  {copy.changed}
-                </p>
-              )}
+              ))}
               {/*
                 The automatic check and the manual reading, in the shared wording both applications use.
                 Shown in every ready state, including the one where everything succeeded: a calculated
@@ -176,7 +235,7 @@ export const HouseholdPanel = ({
                 act on it must not be the one reading that never states them.
               */}
               <p data-testid="household-checked">
-                {copy.sourceChecked[state.rules.verification](
+                {copy.sourceChecked[state.schedule.verification](
                   `${formatInstant(locale, state.rules.checkedAt)} UTC`,
                 )}
               </p>
@@ -184,20 +243,29 @@ export const HouseholdPanel = ({
                 The part nothing automatic covers. A notice published after this date could amend a row,
                 and saying so is the difference between "checked" and "checked as far as a machine can".
               */}
-              <p data-testid="household-announcements">
-                {copy.announcementsReviewed(
-                  formatCalendarDate(locale, state.rules.announcementsReviewedThrough),
-                )}
-              </p>
-              <p>
-                <a
-                  className="text-ar-brand underline"
-                  href={state.rules.source.replacementsSourceUrl}
-                  rel="noreferrer noopener"
-                  target="_blank"
-                >
-                  {copy.sourceLink}
-                </a>
+              {announcementsReviewedThrough !== null && (
+                <p data-testid="household-announcements">
+                  {copy.announcementsReviewed(
+                    formatCalendarDate(locale, announcementsReviewedThrough),
+                  )}
+                </p>
+              )}
+              {/*
+                One link per edition the dates rest on. The year is part of the link text because two
+                published tables now stand behind one schedule, and "the source" would name neither.
+              */}
+              <p className="flex flex-wrap gap-x-3">
+                {state.schedule.applicableEditions.map((edition) => (
+                  <a
+                    className="text-ar-brand underline"
+                    href={edition.replacementsSourceUrl}
+                    key={edition.editionId}
+                    rel="noreferrer noopener"
+                    target="_blank"
+                  >
+                    {`${copy.sourceLink} ${edition.weekYear}`}
+                  </a>
+                ))}
               </p>
             </div>
           )}
