@@ -114,21 +114,7 @@ export const createOfficialScheduleReader = ({
     clock,
     refresh: async (manifest) => {
       const body = await retrieveCalendar({ manifest, fetch: fetchImpl });
-      const calendar = parseCalendar(body, manifest);
-
-      // A whole, well-formed calendar with no entry at all is not a quiet year: every edition this ingestion
-      // serves declares a year of collections. Admitting it would replace a retained edition with nothing.
-      if (calendar.entries.length === 0) {
-        throw new SourceFailureError('calendar-empty');
-      }
-
-      const snapshot = normalizeEdition({ manifest, mapping, calendar });
-
-      if (!belongsToEdition(manifest, snapshot)) {
-        throw new SourceFailureError('edition-mismatch');
-      }
-
-      return snapshot;
+      return readCalendarBody(manifest, mapping, body);
     },
     accept: (snapshot, manifest, retrievedAt) => {
       const key = areaKey(manifest.providerId, manifest.serviceAreaId);
@@ -171,8 +157,6 @@ export const createOfficialScheduleReader = ({
       return { editionId: edition.editionId, failure: error };
     }
   };
-
-  const coverageOf = (wasteTypes: readonly WasteType[]) => modesOf(mapping, wasteTypes);
 
   return {
     async read(area, range) {
@@ -234,42 +218,87 @@ export const createOfficialScheduleReader = ({
       }
 
       // One synchronous view: the ledger and every consulted edition's current retrieval, as of now.
-      const reconciled = reconcileEditions(
+      return projectOfficialSchedule(
+        area,
+        range,
+        mapping,
         ledgerOf(),
         area.editions.filter((edition) => consulted.has(edition.editionId)).map(viewOf),
-        range,
+        versions.get(areaKey(area.providerId, area.serviceAreaId)) ?? new Map(),
       );
-      const validity = declaredValidity(area);
-      const first = area.editions[0];
-
-      /* c8 ignore next 3 -- a `ServiceAreaSource` never has zero editions; the guard keeps this total. */
-      if (first === undefined) {
-        throw new SourceFailureError('event-invalid');
-      }
-
-      // Provenance is per area. Every edition of one area shares it, so the first edition states it.
-      const provenance = toSourceProvenance(first);
-
-      return {
-        events: reconciled.events,
-        provenance,
-        coverage: coverageOf(reconciled.wasteTypes),
-        ...(reconciled.retrievedAt === undefined ? {} : { retrievedAt: reconciled.retrievedAt }),
-        validFrom: validity.from,
-        validTo: validity.to,
-        freshness: reconciled.freshness,
-        periods: reconciled.periods,
-        editions: reconciled.editions,
-        ...(reconciled.staleWarning === undefined ? {} : { staleWarning: reconciled.staleWarning }),
-        evidence: reconciled.evidence,
-        snapshot: area.editions.flatMap(({ editionId: id }) => {
-          const retrievedAt = versions.get(areaKey(area.providerId, area.serviceAreaId))?.get(id);
-          return retrievedAt === undefined ? [] : [{ id, retrievedAt }];
-        }),
-        basis: reconciled.basis,
-        revisions: reconciled.revisions,
-        ...(reconciled.spillovers.length ? { spillovers: reconciled.spillovers } : {}),
-      };
     },
+  };
+};
+
+/** Both on-demand reads and the durable publisher attest the entire file before admission. */
+export const readCalendarBody = (
+  manifest: CollectionSourceManifest,
+  mapping: SummaryMapping,
+  body: string,
+): NormalizedEdition => {
+  const calendar = parseCalendar(body, manifest);
+
+  // A whole, well-formed calendar with no entry at all is not a quiet year: every edition this ingestion
+  // serves declares a year of collections. Admitting it would replace a retained edition with nothing.
+  if (calendar.entries.length === 0) {
+    throw new SourceFailureError('calendar-empty');
+  }
+
+  const snapshot = normalizeEdition({ manifest, mapping, calendar });
+
+  if (!belongsToEdition(manifest, snapshot)) {
+    throw new SourceFailureError('edition-mismatch');
+  }
+
+  return snapshot;
+};
+
+/** The projection is identical whether the accepted state came from RAM or from a committed publication. */
+export const projectOfficialSchedule = (
+  area: ServiceAreaSource,
+  range: DateRange,
+  mapping: SummaryMapping,
+  ledger: SourceLedger,
+  views: readonly EditionView[],
+  versions: ReadonlyMap<string, string>,
+): OfficialScheduleResult => {
+  const reconciled = reconcileEditions(ledger, views, range);
+  const validity = declaredValidity(area);
+  const first = area.editions[0];
+
+  /* c8 ignore next 3 -- a `ServiceAreaSource` never has zero editions; the guard keeps this total. */
+  if (first === undefined) {
+    throw new SourceFailureError('event-invalid');
+  }
+
+  // The contract carries a single attribution. Prefer the first edition covering this range.
+  const provenance = toSourceProvenance(
+    area.editions.find((e) => e.validFrom <= range.to && range.from <= e.validTo) ?? first,
+  );
+
+  return {
+    events: reconciled.events,
+    provenance,
+    coverage: modesOf(mapping, reconciled.wasteTypes),
+    ...(reconciled.retrievedAt === undefined ? {} : { retrievedAt: reconciled.retrievedAt }),
+    validFrom: validity.from,
+    validTo: validity.to,
+    freshness: reconciled.freshness,
+    periods: reconciled.periods,
+    editions: reconciled.editions,
+    ...(reconciled.staleWarning === undefined ? {} : { staleWarning: reconciled.staleWarning }),
+    evidence: reconciled.evidence,
+    snapshot: area.editions.flatMap(({ editionId: id }) => {
+      const retrievedAt = versions.get(id);
+      return retrievedAt === undefined ? [] : [{ id, retrievedAt }];
+    }),
+    basis: reconciled.basis,
+    revisions: reconciled.revisions.toSorted((a, b) => {
+      if (a.key !== b.key) return a.key < b.key ? -1 : 1;
+      const left = JSON.stringify(a),
+        right = JSON.stringify(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    }),
+    ...(reconciled.spillovers.length ? { spillovers: reconciled.spillovers } : {}),
   };
 };

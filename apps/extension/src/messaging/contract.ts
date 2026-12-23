@@ -358,6 +358,14 @@ export const CollectionEventPayloadSchema = z.discriminatedUnion('collectionMode
 export type CollectionEventPayload = z.infer<typeof CollectionEventPayloadSchema>;
 
 export const ScheduleProvenanceSchema = z.strictObject({
+  publication: z
+    .strictObject({
+      version: z.number().int().positive(),
+      checks: z
+        .array(z.strictObject({ id: z.string().min(1), verifiedAt: z.iso.datetime() }))
+        .min(1),
+    })
+    .optional(),
   providerName: z.string().min(1),
   sourceName: z.string().min(1),
   /**

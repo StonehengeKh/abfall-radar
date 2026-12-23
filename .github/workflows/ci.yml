@@ -37,3 +37,12 @@ jobs:
 
       - name: Check repository
         run: pnpm check
+
+      - name: Verify source storage on disposable PostgreSQL
+        run: |
+          set -eu
+          server="$(find /usr/lib/postgresql -path '*/bin/initdb' -type f | sort -V | tail -1)"
+          test -x "$server" || { echo "PostgreSQL server binaries required" >&2; exit 1; }
+          export PATH="$(dirname "$server"):$PATH"
+          postgres --version
+          pnpm sources:test

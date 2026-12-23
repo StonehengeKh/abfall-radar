@@ -5,7 +5,7 @@ import {
   SourceFailureError,
 } from '../../source';
 import { type Clock, type FetchLike, systemClock, systemFetch } from '../dependencies';
-import { createOfficialScheduleReader } from '../official-schedule';
+import { createOfficialScheduleReader, type OfficialScheduleReader } from '../official-schedule';
 import {
   KOBLENZ_CITY_ID,
   KOBLENZ_CITY_NAME,
@@ -26,6 +26,7 @@ import { koblenzSummaryMapping } from './summary-mapping';
  */
 
 export interface KoblenzProviderOptions {
+  readonly reader?: OfficialScheduleReader;
   readonly fetch?: FetchLike;
   readonly clock?: Clock;
 }
@@ -61,14 +62,17 @@ const koblenzDistricts: readonly District[] = [
 ].sort((left, right) => left.name.localeCompare(right.name, 'de'));
 
 export const createKoblenzScheduleProvider = ({
+  reader: committed,
   fetch: fetchImpl = systemFetch,
   clock = systemClock,
 }: KoblenzProviderOptions = {}): OfficialScheduleProvider => {
-  const reader = createOfficialScheduleReader({
-    fetch: fetchImpl,
-    clock,
-    mapping: koblenzSummaryMapping,
-  });
+  const reader =
+    committed ??
+    createOfficialScheduleReader({
+      fetch: fetchImpl,
+      clock,
+      mapping: koblenzSummaryMapping,
+    });
 
   const findServiceArea = (serviceAreaId: string): ServiceAreaSource | undefined =>
     koblenzServiceAreas.find((area) => area.serviceAreaId === serviceAreaId);

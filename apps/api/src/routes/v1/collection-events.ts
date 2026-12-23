@@ -242,7 +242,9 @@ export const collectionEventRoutes: FastifyPluginAsyncZod = async (app) => {
               reason: edition.staleWarning?.reason,
               retrievedAt: edition.retrievedAt,
             },
-            'Serving a stale official schedule because the last refresh failed',
+            edition.staleWarning
+              ? 'Serving a stale official schedule because the last refresh failed'
+              : 'Serving a stale official schedule pending a full source check',
           );
         }
       }
@@ -312,6 +314,12 @@ export const collectionEventRoutes: FastifyPluginAsyncZod = async (app) => {
             id: evidence.editionId,
             retrievedAt: evidence.retrievedAt,
           })),
+          ...(schedule.publication && {
+            publication: {
+              version: schedule.publication.version,
+              checks: [...schedule.publication.checks],
+            },
+          }),
           ...(schedule.snapshot === undefined
             ? {}
             : { snapshot: schedule.snapshot.map((entry) => ({ ...entry })) }),

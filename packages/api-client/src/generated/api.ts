@@ -858,7 +858,15 @@ export interface components {
             range: components["schemas"]["ScheduleRange"];
             periods: components["schemas"]["CoveragePeriod"][];
             editions: components["schemas"]["EditionEvidence"][];
-            /** @description All accepted edition retrievals for this area in this provider process, including files outside the range. The set may shrink after restart. A missing edition gives no evidence about it. Retrieval clocks do not order source revisions. Only periods in this response authorize presentation. */
+            publication?: {
+                version: number;
+                checks: {
+                    id: string;
+                    /** Format: date-time */
+                    verifiedAt: string;
+                }[];
+            };
+            /** @description All accepted edition retrievals for this area in the selected store, including files outside the range. In local mode the set may shrink after restart. In durable mode publication.version identifies an accepted change within the area, and publication.checks bounds offline use by last full verification. A missing edition gives no evidence about it. Retrieval clocks do not order source revisions. Only periods in this response authorize presentation. */
             snapshot?: components["schemas"]["EditionEvidence"][];
             /** @description Leading source statements touching this range. The opaque key is scoped to the provider and area. Order only within a key by sequence, then by modification time when both have one. May veto a replay, never grants coverage. */
             revisions?: {
@@ -1639,6 +1647,15 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["UpstreamSourceInvalidProblem"];
+                };
+            };
+            /** @description The official source could not be retrieved — the retrieval deadline elapsed, a connection error, a non-success status, a redirect leaving the approved origin, too many redirect hops, or a redirect loop — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["UpstreamSourceUnavailableProblem"];
                 };
             };
         };

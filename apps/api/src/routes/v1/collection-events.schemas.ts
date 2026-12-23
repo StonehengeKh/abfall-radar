@@ -325,9 +325,17 @@ export const CollectionEventMetaSchema = z
     range: ScheduleRangeSchema,
     periods: z.array(CoveragePeriodSchema).min(1),
     editions: z.array(EditionEvidenceSchema).min(1),
+    publication: z
+      .strictObject({
+        version: z.number().int().positive(),
+        checks: z
+          .array(z.strictObject({ id: z.string().min(1), verifiedAt: z.iso.datetime() }))
+          .min(1),
+      })
+      .optional(),
     snapshot: z.array(EditionEvidenceSchema).min(1).optional().meta({
       description:
-        'All accepted edition retrievals for this area in this provider process, including files outside the range. The set may shrink after restart. A missing edition gives no evidence about it. Retrieval clocks do not order source revisions. Only periods in this response authorize presentation.',
+        'All accepted edition retrievals for this area in the selected store, including files outside the range. In local mode the set may shrink after restart. In durable mode publication.version identifies an accepted change within the area, and publication.checks bounds offline use by last full verification. A missing edition gives no evidence about it. Retrieval clocks do not order source revisions. Only periods in this response authorize presentation.',
     }),
     revisions: z
       .array(

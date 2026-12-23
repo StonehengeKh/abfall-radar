@@ -18,7 +18,7 @@ replaced once Render assigns real ones.
 | --- | --- |
 | **Website** | Static files from `apps/web/dist`. No server. |
 | **API** | One Node process serving `/health` and `/api/v1/*`. |
-| **Database** | **None.** Nothing is persisted server-side: the API keeps an in-memory cache of official sources, and every user setting lives in the browser. |
+| **Database** | **None in the pilot.** The blueprint selects local mode. See [source storage](source-storage.md) for the separately verified PostgreSQL path. User settings stay in the browser. |
 | **Background jobs** | **None.** No cron, no worker, no keep-alive pinger. |
 | **Secrets** | **None.** Every value below is public by nature. The website's API origin is inlined into a bundle anyone can read, so nothing confidential may ever be set on the static site. |
 | **Extension** | Not deployed here. It is built and loaded separately; see the last section. |
@@ -139,6 +139,7 @@ still lets a push that edits `render.yaml` redeploy the services it affects.
 | --- | --- | --- |
 | `NODE_VERSION` | `24` | `package.json` requires `>=24 <25`. |
 | `NODE_ENV` | `production` | Turns the API documentation off by default. |
+| `SOURCE_STORAGE` | `local` | Preserves on-demand operation. Set this before starting the updated pilot binary. |
 | `HOST` | `0.0.0.0` | **Not optional.** The application defaults to `127.0.0.1`, which Render cannot route to. |
 | `PORT` | *(leave unset)* | Render injects it; the application reads it. |
 | `LOG_LEVEL` | `info` | |
@@ -205,7 +206,7 @@ returns Render's own 404 instead of the application.
 ```bash
 # Build and start the API exactly as Render will.
 pnpm --filter @abfall-radar/api build
-NODE_ENV=production HOST=0.0.0.0 PORT=3210 \
+NODE_ENV=production SOURCE_STORAGE=local HOST=0.0.0.0 PORT=3210 \
   CORS_ALLOWED_ORIGINS=http://127.0.0.1:4310 \
   pnpm --filter @abfall-radar/api start
 

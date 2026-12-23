@@ -17,6 +17,8 @@ import {
 import { healthRoutes } from './routes/health';
 import { collectionEventRoutes } from './routes/v1/collection-events';
 import { providerRoutes } from './routes/v1/providers';
+import { openPool } from './sources/postgres';
+import { persistentReader } from './sources/reader';
 
 export const API_V1_PREFIX = '/api/v1';
 
@@ -71,9 +73,20 @@ export const buildApp = async (config: AppConfig, options: BuildAppOptions = {})
   // Before the routes, so a preflight is answered here rather than reaching the not-found handler.
   registerCors(app, config.allowedOrigins);
 
-  // Built once per instance and decorated rather than kept as module state, so each test app owns its
-  // own provider cache and no cached schedule leaks between tests.
-  app.decorate('providerCatalogue', createProviderCatalogue(options.providerRuntime ?? {}));
+  const pool = config.sourceReadUrl === undefined ? undefined : openPool(config.sourceReadUrl);
+  if (pool) {
+    app.addHook('onClose', async () => pool.end());
+    app.addHook('onRequest', async (_request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+    });
+  }
+  app.decorate(
+    'providerCatalogue',
+    createProviderCatalogue(
+      options.providerRuntime ?? {},
+      pool ? persistentReader(pool, options.providerRuntime?.clock) : undefined,
+    ),
+  );
 
   if (config.docsEnabled) {
     // Must precede the routes: @fastify/swagger collects schemas through the onRoute hook.

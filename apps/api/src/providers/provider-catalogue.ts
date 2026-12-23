@@ -4,7 +4,7 @@ import {
   type OfficialScheduleProvider,
   type ScheduleProvider,
 } from '@abfall-radar/data-providers';
-import type { Clock, FetchLike } from '@abfall-radar/data-providers/node';
+import type { Clock, FetchLike, OfficialScheduleReader } from '@abfall-radar/data-providers/node';
 import {
   createKoblenzScheduleProvider,
   getKoblenzHouseholdRules,
@@ -42,6 +42,7 @@ export type ProviderCatalogueEntry =
        * with no rules must produce a `404`, not a rule set with no replacements, which a client would
        * apply as though the year had no holidays.
        */
+      readonly projectionClock?: Clock;
       readonly householdRules?: () => Promise<HouseholdCollectionRules>;
     };
 
@@ -57,19 +58,30 @@ export interface ProviderRuntime {
   readonly clock?: Clock;
 }
 
-export const createProviderCatalogue = (runtime: ProviderRuntime = {}): ProviderCatalogue => [
+export const createProviderCatalogue = (
+  runtime: ProviderRuntime = {},
+  persistent?: {
+    reader: OfficialScheduleReader;
+    clock: Clock;
+    householdRules: () => Promise<HouseholdCollectionRules>;
+  },
+): ProviderCatalogue => [
   { sourceKind: 'demo', provider: demoScheduleProvider },
   {
     sourceKind: 'official_ics',
     provider: createKoblenzScheduleProvider({
+      ...(persistent ? { reader: persistent.reader } : {}),
       ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
       ...(runtime.clock === undefined ? {} : { clock: runtime.clock }),
     }),
-    householdRules: () =>
-      getKoblenzHouseholdRules({
-        ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
-        ...(runtime.clock === undefined ? {} : { clock: runtime.clock }),
-      }),
+    ...(persistent ? { projectionClock: persistent.clock } : {}),
+    householdRules:
+      persistent?.householdRules ??
+      (() =>
+        getKoblenzHouseholdRules({
+          ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
+          ...(runtime.clock === undefined ? {} : { clock: runtime.clock }),
+        })),
   },
 ];
 

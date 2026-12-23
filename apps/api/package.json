@@ -10,7 +10,12 @@
     "start": "node --enable-source-maps dist/server.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "sources:migrate": "tsx scripts/sources.ts migrate",
+    "sources:status": "tsx scripts/sources.ts status",
+    "sources:check": "tsx scripts/sources.ts check",
+    "sources:refresh": "tsx scripts/sources.ts refresh",
+    "sources:test": "tsx scripts/test-postgres.ts"
   },
   "dependencies": {
     "@abfall-radar/data-providers": "workspace:*",
@@ -19,11 +24,13 @@
     "@fastify/swagger-ui": "catalog:",
     "@fastify/type-provider-zod": "catalog:",
     "fastify": "catalog:",
+    "pg": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@abfall-radar/api-client": "workspace:*",
     "@types/node": "catalog:",
+    "@types/pg": "catalog:",
     "esbuild": "catalog:",
     "openapi-types": "catalog:",
     "openapi-typescript": "catalog:",

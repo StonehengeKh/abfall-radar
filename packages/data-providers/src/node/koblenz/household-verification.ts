@@ -227,7 +227,7 @@ const retrieve = async (
         continue;
       }
 
-      if (!response.ok) {
+      if (response.status !== 200) {
         await response.body?.cancel().catch(() => undefined);
 
         return { ok: false };
@@ -246,9 +246,31 @@ const retrieve = async (
         return { ok: false };
       }
 
-      const body = await response.arrayBuffer();
-
-      return body.byteLength > maxBytes ? { ok: false } : { ok: true, body };
+      if (!response.body) return { ok: false };
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          size += chunk.value.byteLength;
+          if (size > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            return { ok: false };
+          }
+          chunks.push(chunk.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return { ok: true, body: bytes.buffer };
     }
 
     // More hops than the chain is allowed. Treated as unreadable, never as a change.

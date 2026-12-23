@@ -1518,8 +1518,46 @@
               "$ref": "#/components/schemas/EditionEvidence"
             }
           },
+          "publication": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "checks": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "verifiedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "verifiedAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "version",
+              "checks"
+            ],
+            "additionalProperties": false
+          },
           "snapshot": {
-            "description": "All accepted edition retrievals for this area in this provider process, including files outside the range. The set may shrink after restart. A missing edition gives no evidence about it. Retrieval clocks do not order source revisions. Only periods in this response authorize presentation.",
+            "description": "All accepted edition retrievals for this area in the selected store, including files outside the range. In local mode the set may shrink after restart. In durable mode publication.version identifies an accepted change within the area, and publication.checks bounds offline use by last full verification. A missing edition gives no evidence about it. Retrieval clocks do not order source revisions. Only periods in this response authorize presentation.",
             "minItems": 1,
             "type": "array",
             "items": {
@@ -2609,6 +2647,16 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/UpstreamSourceInvalidProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The official source could not be retrieved — the retrieval deadline elapsed, a connection error, a non-success status, a redirect leaving the approved origin, too many redirect hops, or a redirect loop — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpstreamSourceUnavailableProblem"
                 }
               }
             }

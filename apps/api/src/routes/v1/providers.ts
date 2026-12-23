@@ -5,6 +5,7 @@ import {
   ProblemDetailsSchema,
   ProviderNotFoundProblemSchema,
   UpstreamSourceInvalidProblemSchema,
+  UpstreamSourceUnavailableProblemSchema,
   ValidationProblemSchema,
 } from '../../http/problem-details';
 import {
@@ -120,6 +121,7 @@ export const providerRoutes: FastifyPluginAsyncZod = async (app) => {
           404: ProviderNotFoundProblemSchema,
           500: ProblemDetailsSchema,
           502: UpstreamSourceInvalidProblemSchema,
+          503: UpstreamSourceUnavailableProblemSchema,
         },
       },
     },
@@ -172,12 +174,10 @@ export const providerRoutes: FastifyPluginAsyncZod = async (app) => {
         throw ApiProblem.upstreamSourceInvalid();
       }
 
-      /*
-       * Every edition, plus the single-edition projection an installed AR-009 client still reads. The
-       * projection's instant is the read's own `checkedAt`, so the response describes one moment
-       * rather than two.
-       */
-      return { data: toHouseholdRulesResponse(rules, new Date(rules.checkedAt)) };
+      // A durable check can precede midnight. Choose the legacy edition
+      // at read time without advancing the stored verification timestamp.
+      const clock = entry.sourceKind === 'official_ics' ? entry.projectionClock : undefined;
+      return { data: toHouseholdRulesResponse(rules, clock?.now() ?? new Date(rules.checkedAt)) };
     },
   );
 };

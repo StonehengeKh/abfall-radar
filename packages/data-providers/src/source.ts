@@ -301,6 +301,11 @@ export interface OfficialScheduleResult {
   readonly spillovers?: readonly CollectionEvent[];
   /** Area-wide ordering fence. Includes earlier accepted files even when this range did not consult them. */
   readonly snapshot?: readonly { readonly id: string; readonly retrievedAt: string }[];
+  /** Durable semantic version and last full checks. Check times bound offline use. */
+  readonly publication?: {
+    readonly version: number;
+    readonly checks: readonly { readonly id: string; readonly verifiedAt: string }[];
+  };
   /**
    * The requested range partitioned by basis: per day, the ids of the accepted editions its answer depends on — every
    * edition that could publish about the day and every edition that decided an entry touching it, which are the

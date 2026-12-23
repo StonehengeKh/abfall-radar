@@ -7,7 +7,8 @@
   [ADR 0003](0003-official-schedule-ingestion.md) (official ingestion),
   [ADR 0002](0002-shared-http-api.md) (the API contract)
 
-For the current Phase 3 rules, see [Phase 3 revision 8](#phase-3-revision-8).
+For durable authority see [Phase 4](#phase-4-durable-source-storage).
+For local mode and client reconciliation see [Phase 3 revision 8](#phase-3-revision-8).
 Earlier revision descriptions record the decisions at the time. The revision 8 rules
 supersede their client ordering, recovery, visibility and request-size assumptions.
 
@@ -564,10 +565,10 @@ final response. The existing restrictions are not relaxed for redirects; they ar
 hop. The comparison URL has its query and fragment stripped, so re-saving a document does not read as
 replacing it.
 
-### Refresh is scheduled, durable, and additive
+### Refresh policy and source scope
 
-The parts below are the **intended architecture**. What of it exists today is stated in AR-010; nothing
-here should be read as describing shipped behaviour.
+Phase 4 implements persistence and manual refresh for registered editions. Automatic discovery
+and scheduling remain planned work.
 
 **Discovery is provider-specific.** Each provider declares how its editions are found — for Koblenz,
 probing the per-area ICS path pattern for a candidate year and reading the schedule page's sections.
@@ -1309,7 +1310,7 @@ UID with a higher sequence and a date in its allowed spillover. The old day's de
 has changed. An opaque event ID can change with the date, and two independent paper
 collections can coexist. Neither a type match nor the old basis can identify the move.
 
-**Snapshot lifetime.** Each reader starts empty. Successful admission updates one
+**Snapshot lifetime in local mode.** Each reader starts empty. Successful admission updates one
 edition clock in the same process-local decision as the ledger. `meta.snapshot` may
 include unconsulted and expired files. Its unique coordinates include `meta.editions`
 at their exact retrievals. Membership grows only in one reader. A restart, another
@@ -1346,7 +1347,7 @@ deadline and both dependencies. A new hint alone grants nothing.
 Deploy the API first. Older readers ignore the additive fields. Older producers with
 `editions` and optional `basis` still work, with coarser evidence. No client can
 recover an unseen cancellation or a lost source relationship after both histories
-are gone. Durable replay protection remains Phase 4.
+are gone. The durable reader below addresses replay across API processes.
 
 **Storage and delivery.** A normal admission writes one complete record. An area withdrawal
 synchronously changes the epoch, discards pending and expanded state, then serializes a
@@ -1390,6 +1391,105 @@ a successful expansion retains the initial 91 days, ordering evidence and unreso
 claims. A new source day starts a new initial window. Background reminders do not page
 through the calendar. No source pin, human review
 date, database or scheduled refresh changes in this decision.
+
+### Phase 4 durable source storage
+
+**Decision.** Keep the approved provider ledger and add an explicit PostgreSQL authority.
+The ordinary development mode continues to retrieve a requested area on demand. A configured
+persistent API reads only the database. Phase 4 includes manual operations and isolated verification.
+The [storage runbook](../deployment/source-storage.md) describes roles, configuration, migration,
+initial population, recovery and retention. There is no scheduled execution or activation here.
+
+**Scope and representation.** One aggregate spans a provider and service area across all editions.
+The shared rule documents have a separate provider scope. There is no ordering dependency between
+independent areas or between municipal collections and approved household transcriptions.
+Use the Node `pg` driver in the API workspace and explicit, checksum-pinned SQL migrations.
+An immutable `ar_source.publication` holds normalized JSONB, its canonical fingerprint and change
+reasons. Retain the current file statements and events, edition declarations, non-dominated UID
+decisions and per-edition revision ceilings. Current files establish present attestation. Leaders
+and ceilings prevent reversion after an omission or replay. Restore and validate the maps
+before projecting the same `reconcileEditions` decision used locally. Keep prior versions indefinitely.
+
+Every completed publication attempt appends an `observation` generation referencing the resulting
+version, nullable only before first acceptance. It holds per-resource attempts, outcomes, content
+hashes, full-check and ordering clocks, accepted validators, pending review and next due times.
+A successful unchanged check advances verification. A semantic change also increments the version.
+Rejected candidates retain prior validators and evidence. Conditional ICS requests require the
+accepted whole file and exact final target. Disable them after failure, partial admission or review.
+Retry an inapplicable 304 unconditionally once. Check household resources from bytes each time.
+A confirmed mismatch survives an outage. Only reviewed declarations provide rule contents and
+human dates. Changed pins require an explicit reviewed transition.
+
+**Reviewed releases.** Stable keys are provider, scope and edition ID. A catalogue or household
+release has an independent increasing serial in the API registration. Review and bump it with
+changes to the inputs. A refresh activates the reviewed definition under the publication lock.
+Migration 002 adds an append-only `declaration` relation keyed by provider, scope and serial,
+linked to the first observation of that revision. It records the reason, canonical hash and
+calendar manifests with mapping hash, or the page and hash of the full household transcription
+and pins already held in the linked version. A different definition at the same serial and any
+lower serial cannot write. There is no operator-supplied definition or downgrade flag.
+
+Keep eligibility separate from history. Calendar files retain their original manifest and ledger
+even when the active declaration retires them. Only compatible current resources can support a
+read, a patch or conditional retrieval. Name and attribution are display fields. Other manifest
+changes and mapping changes require a whole-file check. A reintroduced file inherits only its
+ordering floor and the ledger constraints. Calendar metadata and retirement can advance the
+declaration without changing the municipal version. Report the first covering edition’s credit
+in the single v1 attribution and order revision evidence deterministically in both modes.
+
+Readers project the compatible intersection of the active and registered calendars. Unknown
+files cannot extend the reader’s horizon. A missing deciding edition still prevents an unsupported
+claim. Household readers use the validated committed set as a unit so that a rollback cannot
+mix rules, overlapping replacement authorities and verification results. A changed transcription
+is a new household version. Recheck all documents from bytes and keep prior accepted verification
+history only for materially equal inputs. A reviewed announcement date changes no source pin.
+No release advances a verification timestamp without a corresponding successful check.
+
+An exact schema 001 is readable during the bridge rollout. Its accepted manifests and rules
+identify legacy inputs, with the original normalization mapping pinned in the registration.
+Require 002 for writes and CLI operations. Drain the original binary before migration. Rollback
+afterwards requires a 002-aware reader. Release rollback never rewinds durable authority.
+
+**Authority.** Scope by provider, area, edition, UID and normalized occurrences. A type or date
+alone cannot identify a move. A positive patch overlays statements on a verified base and leaves
+the full-check deadline intact. A rolling period has its own edition even at a reused URL. Only a
+trusted adapter with an exact interval, categories and a stronger comparable revision can authorize
+retirement by omission, including an empty interval. The registered annual ICS files lack that
+authority. Reject an empty annual file, preserve unresolved omissions as invalid days and accept
+explicitly ordered cancellations and reinstatements. Keep the approved handling of contradictory
+identities, uncovered periods and spillovers. No retention timer resolves a dispute.
+
+**Atomicity.** Plan outside the transaction. Publication takes a shared migration lock, validates
+schema history, then obtains a transaction advisory lock on the aggregate. A subsequent READ COMMITTED
+statement compares the latest observation generation with the planning base, even after an unchanged
+or failed check. Discard a losing plan and retrieve again. Insert the optional new publication and
+the observation and any declaration activation in one transaction. One joined SQL statement gives the API one committed view.
+Disconnect rolls back incomplete work and releases locks. A lost commit acknowledgement requires a
+status read. No lease, in-process mutex or distributed scheduler is required for correctness.
+
+**Client contract.** The durable source revision order remains SEQUENCE then comparable
+LAST-MODIFIED. Observation generation orders work. Optional `meta.publication.version` identifies
+the area's semantic content in this database history. A check can advance `meta.snapshot` without
+changing that version. Snapshot timestamps advance strictly per edition, with a logical millisecond
+for ties. The oldest actual contributing full check supplies `meta.retrievedAt`. Each
+`meta.publication.checks` entry supplies the full-check time for one coordinate. `basis` determines
+which checks bound each day. Retain the six-hour fresh and seven-day stale calendar limits.
+The extension also checks these limits on restore and refreshes a durable positive before an alarm.
+A database reader cannot initiate municipal I/O. The web re-reads on expansion and discards an
+older view under the existing ordering rules. No push invalidation is implied. The household reader
+requires a check run within six hours and uses the request day for the legacy projection.
+A future runner must sustain the chosen cadence or explicitly revise this contract.
+
+**Alternatives.** Requiring exact running-code equality stranded populated scopes across ordinary
+releases. Blind replacement could let a rollback revive retired files or authorize changed
+evidence. Keeping declaration history separate avoids treating a metadata edit as a fresh
+municipal publication. A destructive rebuild would lose the very replay barriers storage protects.
+A process identifier or longer browser TTL cannot restore an unseen correction.
+A second SQL reconciliation engine would duplicate revision, spillover and contradiction rules.
+Replaying every raw download on each read would couple response cost and interpretation to history.
+A relational key per version with a validated bounded-scope aggregate keeps reads independent of
+the number of prior publications at the cost of rewriting the area's normalized state when it
+changes. A large ORM, worker service, queue and vendor API add no required capability here.
 
 ## Consequences
 

@@ -347,6 +347,14 @@ export const CollectionEventMetaSchema = z
     periods: z.array(CoveragePeriodSchema).min(1),
     /** Required for the same reason as `periods`: without it two responses cannot be put in order. */
     editions: z.array(EditionEvidenceSchema).min(1),
+    publication: z
+      .strictObject({
+        version: z.number().int().positive(),
+        checks: z
+          .array(z.strictObject({ id: z.string().min(1), verifiedAt: z.iso.datetime() }))
+          .min(1),
+      })
+      .optional(),
     snapshot: z.array(EditionEvidenceSchema).min(1).optional(),
     revisions: z.array(SourceRevisionSchema).optional(),
     spillovers: z.array(CollectionEventSchema).min(1).optional(),
@@ -400,6 +408,21 @@ export const CollectionEventMetaSchema = z
     {
       error: 'Each calendar must be named once.',
       path: ['editions'],
+    },
+  )
+  .refine(
+    ({ publication, snapshot }) =>
+      !publication ||
+      (snapshot !== undefined &&
+        publication.checks.length === snapshot.length &&
+        snapshot.every((e) =>
+          publication.checks.some(
+            (c) => c.id === e.id && Date.parse(c.verifiedAt) <= Date.parse(e.retrievedAt),
+          ),
+        )),
+    {
+      message: 'A durable publication must identify the complete snapshot with applicable checks.',
+      path: ['publication'],
     },
   )
   .refine(

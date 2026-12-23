@@ -2,7 +2,7 @@ import type { CollectionSourceManifest } from '../source';
 import type { EntryRevision, EntryStatement, NormalizedEdition } from './normalize';
 
 /**
- * What one service area's official source has stated, as accepted by this process: the authority every answer
+ * What one service area's official source has stated, as accepted by the selected store: the authority every answer
  * for the area is computed from.
  *
  * A retrieval is evidence about the source, never a replacement of what is known about it. The ledger records,
@@ -15,7 +15,7 @@ import type { EntryRevision, EntryStatement, NormalizedEdition } from './normali
  *   provably precedes a leading one is history and changes nothing; one that neither precedes nor follows it and
  *   says something different is a *dispute*, kept beside it until an ordered statement resolves both. No order of
  *   files, editions, entries or completion ever decides between two statements.
- * - **Knowledge is not evidence.** Which statement leads is kept for as long as the process runs; whether any
+ * - **Knowledge is not evidence.** Which statement leads is kept across admissions; whether any
  *   edition still states it, and how recently that was read, is decided per answer from the editions' current
  *   retrievals (`./edition-reconciliation`). A file that stops mentioning an entry therefore never re-enables an
  *   older statement of it, and an outage never turns into "nothing scheduled".
@@ -24,9 +24,8 @@ import type { EntryRevision, EntryStatement, NormalizedEdition } from './normali
  *
  * The ledger is a plain immutable value with no clock and no I/O. Admission is a pure function of the ledger and
  * one retrieval, and its result does not depend on the order retrievals are admitted in — leading statements are
- * the maximal elements of everything accepted under `precedes`. It is process-local and grows with the distinct
- * `UID`s the area's files have contained during the process lifetime; nothing is added per request. Retention,
- * restart and replay protection across processes are Phase 4 (see ADR 0008).
+ * the maximal elements of everything accepted under `precedes`. The process cache and PostgreSQL publisher both
+ * persist this value across reads. Only the latter survives restart (ADR 0008).
  */
 
 /**

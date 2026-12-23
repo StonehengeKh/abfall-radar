@@ -949,3 +949,33 @@ it('clears overflow for a current basis without letting an old coordinate clear 
   const old = observe(answerOf({ ...spec, from: 1, to: 1, evidence: { 'calendar-2026': 2 } }), NOW);
   expect(verdictOf(join(recovered, old), DAYS[1]).kind).not.toBe('presentable');
 });
+
+describe('durable publication lifetime', () => {
+  it('never renews old coverage on a fresh read of a stale response or expires the independent year', () => {
+    const base = answerOf({
+      from: 0,
+      to: 1,
+      evidence: { 'calendar-2026': 1, 'calendar-2027': 8 },
+      stated: ['paper', 'yellow'],
+    });
+    const answer: ScheduleAnswer = {
+      ...base,
+      provenance: {
+        ...base.provenance,
+        publication: {
+          version: 2,
+          checks: [
+            { id: CALENDARS[0], verifiedAt: '2026-02-22T09:00:00.000Z' },
+            { id: CALENDARS[1], verifiedAt: at(8) },
+          ],
+        },
+      },
+      basis: CALENDARS.map((id, i) => ({ from: DAYS[i] ?? '', to: DAYS[i] ?? '', editions: [id] })),
+    };
+    const knowledge = KnowledgeSchema.parse(JSON.parse(JSON.stringify(observe(answer, NOW))));
+    expect(verdictOf(expire(knowledge, NOW), DAYS[0]).kind).toBe('presentable');
+    const later = expire(knowledge, new Date(NOW.getTime() + 1));
+    expect(verdictOf(later, DAYS[0]).kind).not.toBe('presentable');
+    expect(verdictOf(later, DAYS[1]).kind).toBe('presentable');
+  });
+});

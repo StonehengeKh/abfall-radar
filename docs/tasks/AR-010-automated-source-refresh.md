@@ -1,13 +1,11 @@
 # AR-010: Automated source refresh and year rollover
 
 - Status: **In progress.** Phase 2 (household rule editions) was approved and committed as
-  `e3c2cfd`. Phase 3 (concurrent official calendar editions) was implemented on 2026-12-20, received
-  REQUEST_CHANGES on independent review the same day; its revision 1 (2026-12-21) and revision 2
-  (2026-12-22) each received REQUEST_CHANGES on closure review, and so did its revisions 3, 4 and 5;
-  revisions 6 and 7 received REQUEST_CHANGES on 2026-12-23. **Revision 8** awaits independent
-  review. Phases 4–6 have not started. The branch remains unmerged and undeployed.
-  The extension has not been published.
-- Phase 3 revisions 7–8 handoff (owner instruction, 2026-12-23) — Codex implements and Claude Code reviews independently. Earlier revisions used the opposite roles.
+  `e3c2cfd`. Phase 3 revision 8 was independently approved and committed locally as `6012556`.
+  Phase 4 revision 1 awaits independent re-review. Phases 5 and 6 have not started. The branch remains
+  unmerged and undeployed. The extension has not been published.
+- Owner handoff (2026-12-23) — Codex implements Phase 3 revisions 7–8 and Phase 4.
+  Claude Code reviews independently. Phase 4 revision 1 addresses the initial change request.
 - Branch: `feat/source-refresh-and-year-rollover`, from `main` at `20a1b89`
 - Decision: [ADR 0008](../decisions/0008-source-editions-and-refresh.md)
 
@@ -91,7 +89,7 @@ for exactly this.
 - Integration through domain, API, api-client, schedule-format, web and extension, preserving every
   existing setting, opt-in, weekday, district, language, appearance, calculated label and disclosure.
 
-### Phase 3 — revision 7 implemented, awaiting independent closure review
+### Phase 3 — approved at revision 8
 
 - Every service area is one identity with one official ICS edition per published calendar
   (`calendar-2026`, `calendar-2027`); 34 areas × 2 = 68 editions, every one read on 2026-12-20.
@@ -142,8 +140,7 @@ evidence and eligibility are three different things".
 | E — a reminder decided before awaiting delivered a superseded decision | The decision — official due set, settings, shown-check, `notifications.create`, record — runs in one hold of the cache; a refused notification is not recorded |
 | F — the Pfaffendorfer Höhe exception matched without its place | Reviewed entries pin the exact `LOCATION`; missing, blank, qualified, other-case, other-area or repeated `LOCATION` is refused in UTC, Berlin and New York |
 
-Guarantees are process-local; durability of the ledger, high-water marks and cancellations is a Phase 4
-requirement, listed in ADR 0008.
+These guarantees describe local mode. Phase 4 adds the durable authority below.
 
 #### Revision 3 (2026-12-22), after REQUEST_CHANGES on revision 2
 
@@ -291,9 +288,28 @@ uses the actual daily dependencies and retains source revision vetoes. See
   on a used-clock regression and suppress older source publications. See
   `schedule-uncovered.test.tsx` and `source-revisions.test.ts`.
 
-### Phases 4–6 — not started
+### Phase 4 — durable storage implemented locally, pending independent review
 
-4. PostgreSQL, revision history, rollback, and API reads from storage.
+- PostgreSQL stores immutable area and household publications and append-only observations.
+  The API uses a restricted reader. The manual writer uses the same provider reconciliation,
+  rechecks the planning generation under a database lock and publishes atomically.
+- Revision 1 addresses D1 through migration 002 and reviewed, monotonic activation per scope.
+  Preserve the 001 rows, distinguish current eligibility from revision history and fence older
+  writers. Roll back only to a compatible 002 reader. A definition change alone cannot verify a file.
+- D2 isolates the manual commands by scope and reports totals. CI requires the real PostgreSQL
+  suite separately from the ordinary offline checks. The release, upgrade and batch regressions
+  live under `apps/api/scripts/postgres/`. Liveness remains separate from Phase 6 readiness.
+- Observation V is covered by the February 12 → 14 replay in
+  `apps/api/scripts/test-postgres.ts`. Run `pnpm sources:test` against its private cluster
+  to exercise failure, interruption, recovery, compatible reads and role restrictions.
+- Durable reads expose optional version and check metadata. Alarms revalidate a positive
+  durable hit and never extend the full-check deadline by reading a stale result.
+- See [ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-4-durable-source-storage)
+  and the [operational runbook](../deployment/source-storage.md). Pilot configuration remains
+  local. The UI observations L and N remain deferred.
+
+### Phases 5–6 — not started
+
 5. Configurable automated refresh, scheduled by GitHub Actions, including the December window.
 6. End-to-end verification and deployment readiness.
 
@@ -317,7 +333,9 @@ uses the actual daily dependencies and retains source revision vetoes. See
 - [x] Redirects are followed only to the identical document on an approved host over HTTPS.
 - [x] Every existing setting, opt-in and disclosure survives, in all four languages.
 - [x] `announcementsReviewedThrough` unchanged, and the earliest value is the one reported.
-- [ ] Scheduled refresh, durable storage and revision history — Phases 4 and 5.
+- [x] Durable storage, atomic publication and revision history exercised locally through the API.
+- [ ] Independent Phase 4 closure review.
+- [ ] Scheduled refresh — Phase 5.
 
 ### Added by the independent review of Phase 2 (2026-12-18)
 

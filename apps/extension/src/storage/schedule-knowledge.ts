@@ -233,7 +233,12 @@ const supersedes = (
 
 /** Everything a declaration states about its source, apart from when and how freshly it was read. */
 const declarationOf = (provenance: ScheduleProvenance): string => {
-  const { retrievedAt: _retrievedAt, freshness: _freshness, ...declared } = provenance;
+  const {
+    retrievedAt: _retrievedAt,
+    freshness: _freshness,
+    publication: _publication,
+    ...declared
+  } = provenance;
 
   return canonical(declared);
 };
@@ -1149,7 +1154,19 @@ export const expire = (knowledge: Knowledge | undefined, now: Date): Knowledge |
     ),
   );
 
-  if (expiring.size === 0) {
+  // Reading stale data today must not buy another seven days. Apply the
+  // full-check clock to each day's dependencies, never to unrelated years.
+  const outdated = (claim: Claim) => {
+    const publication = knowledge.witnesses[claim.witness]?.provenance?.publication;
+    return (
+      publication !== undefined &&
+      claim.basis.some((id) => {
+        const check = publication.checks.find((c) => c.id === id);
+        return !check || isExpiredStamp(check.verifiedAt, now);
+      })
+    );
+  };
+  if (expiring.size === 0 && !knowledge.days.some((day) => day.claims.some(outdated))) {
     return knowledge;
   }
 
@@ -1175,7 +1192,7 @@ export const expire = (knowledge: Knowledge | undefined, now: Date): Knowledge |
       .map((day) => ({
         date: day.date,
         claims: day.claims.flatMap((claim): Claim[] => {
-          if (!expiring.has(claim.witness)) {
+          if (!expiring.has(claim.witness) && !outdated(claim)) {
             return [claim];
           }
 

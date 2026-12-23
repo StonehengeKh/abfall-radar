@@ -211,7 +211,9 @@ worker-level tests: a scripted API, stored records and notification capture.
 
 The provider's Node entry point owns municipal identity, admission, accepted revisions,
 cancellation and movement across files. The API returns a projection and a version of that
-area's accepted calendars. Snapshot membership belongs to one reader lifetime.
+area's accepted calendars. In local mode snapshot membership belongs to one reader lifetime.
+In PostgreSQL mode the API restores that state from one committed area observation and
+publication. The vector orders observations and the separate full checks bound offline use.
 `meta.basis` describes one day's dependencies at one instant. Optional source revisions
 link corrections across readers without exposing municipal UIDs. The browser-safe
 `source-revisions.ts` in `@abfall-radar/schedule-format` computes shared vetoes.
@@ -243,12 +245,22 @@ See [ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-3-revision
 ## API composition
 
 `apps/api` is the shared HTTP boundary described in
-[ADR 0002](../decisions/0002-shared-http-api.md). Its internal structure follows three rules.
+[ADR 0002](../decisions/0002-shared-http-api.md). Its internal structure follows these rules.
 
 **The application factory is separate from the process entrypoint.** `buildApp` returns a configured
 instance without binding a port, registering a signal handler, or calling `ready()`. Tests exercise
 the real application through Fastify injection. `server.ts` owns configuration loading, listening, and
 graceful shutdown.
+
+**Durable sources.** `apps/api/src/sources` owns the PostgreSQL driver, configuration, validation of
+stored publications, observations and reviewed declarations, planning, locking and projection.
+`registration.ts` binds the municipal adapter, verification function, catalogue and release serials.
+`calendar-release.ts` compares active and registered editions before exposing files or validators.
+`scripts/sources.ts` owns sequential, per-scope operations. `migrations/` contains ordered SQL.
+`scripts/test-postgres.ts` creates an isolated integration environment with no ordinary test
+dependency on a running database. CI also requires `pnpm sources:test`. Browser packages consume the optional publication metadata
+through the HTTP contract. They cannot import SQL, the driver, server secrets or raw calendars.
+See the [source storage runbook](../deployment/source-storage.md).
 
 **Cross-cutting concerns are composition functions, not encapsulated plugins.** The validator and
 serializer compilers, the error boundary, and the request-identifier hook are installed on the root

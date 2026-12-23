@@ -273,6 +273,7 @@ const toScheduleAnswer = (response: CollectionEventListResponse): ScheduleAnswer
       timeZone: response.meta.source.timeZone,
       locality: response.meta.serviceArea.locality,
       areaName: response.meta.serviceArea.name,
+      ...(response.meta.publication && { publication: response.meta.publication }),
       retrievedAt: response.meta.retrievedAt,
       freshness: response.meta.freshness,
       coverage: response.meta.coverage.wasteTypes,

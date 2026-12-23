@@ -1,0 +1,264 @@
+# Source storage and recovery
+
+AR-010 Phase 4 provides an explicit local publisher and read path. Production activation and a
+scheduler are outside this runbook. The Render pilot stays in `local` mode. No database is required
+for `pnpm test`, `pnpm check` or a default development server.
+
+## Reproducible verification
+
+Use Node 24, pnpm 11 and PostgreSQL server tools on PATH as a non-root user. Tested with
+PostgreSQL 18.4 from Postgres.app on macOS. From the repository root run
+
+```sh
+command -v initdb pg_ctl psql
+postgres --version
+pnpm install --frozen-lockfile
+pnpm sources:test
+```
+
+`sources:test` creates an empty private cluster under `/tmp`, disables TCP, creates disposable
+roles, uses only local ICS and document fixtures, runs separate API processes on ephemeral
+loopback ports and stops and removes the cluster on exit. It ignores supplied database URLs.
+The connection-loss warning in the interrupted-writer case is expected. Use a single test run.
+A missing server tool is a failed prerequisite. The CI Verify job requires this command after
+`pnpm check` on pull requests and main pushes. Run both before requesting closure. Missing
+PostgreSQL binaries, migration failures or failed child processes must fail verification.
+The last line from the test script confirms completion of the PostgreSQL checks. It runs the
+populated 001 upgrade, release simulations and CLI failure matrix after the original suite.
+On Postgres.app, if needed, prepend `/Applications/Postgres.app/Contents/Versions/latest/bin`
+to PATH. No database URL, hosted database or pre-existing server is needed.
+
+## Manual development session
+
+The following shell example creates a **new disposable local cluster**. Never reuse an existing
+server. Use a dedicated shell and keep it open. Local trust here relies on the private directory,
+socket permissions and disabled TCP. Do not copy that authentication policy to a shared server.
+
+```sh
+set -eu
+umask 077
+AR_PG_DIR="$(mktemp -d /tmp/abfall-radar-dev.XXXXXXXX)"
+initdb -D "$AR_PG_DIR/data" -U bootstrap --auth-local=trust --auth-host=reject --no-locale -E UTF8
+cat >> "$AR_PG_DIR/data/postgresql.conf" <<EOF
+listen_addresses = ''
+unix_socket_directories = '$AR_PG_DIR'
+unix_socket_permissions = 0700
+shared_buffers = '16MB'
+max_connections = 20
+EOF
+pg_ctl -D "$AR_PG_DIR/data" -l "$AR_PG_DIR/server.log" -w start
+psql -X -v ON_ERROR_STOP=1 -h "$AR_PG_DIR" -U bootstrap -d postgres <<'SQL'
+CREATE ROLE ar_source_reader LOGIN;
+CREATE ROLE ar_source_writer LOGIN;
+CREATE ROLE ar_source_migrator LOGIN;
+REVOKE ALL ON DATABASE postgres FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT CONNECT ON DATABASE postgres TO ar_source_migrator, ar_source_writer, ar_source_reader;
+GRANT CREATE ON DATABASE postgres TO ar_source_migrator;
+SQL
+ar_local_url() {
+  printf 'postgresql://%s@localhost/postgres?host=%s' "$1" "$AR_PG_DIR"
+}
+SOURCE_MIGRATION_DATABASE_URL="$(ar_local_url ar_source_migrator)" pnpm sources:migrate
+SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:status
+```
+
+The following commands **contact the municipality**. `check` reads and reconciles without writing.
+`refresh` performs its own retrieval and publishes using the same planner. Use one area first.
+Inspect any pending reason before continuing. To continue inspecting a failed check in this shell,
+capture its status with `|| result=$?`. The application exits 1 on configuration, storage or
+concurrency failure and 2 when a completed scope needs attention. pnpm can wrap a nonzero exit.
+Output is one JSON record per scope followed by a summary, plus package-manager output.
+`succeeded` counts completed operations. Its `attention` subset includes recorded upstream
+failures and pending reviews for check or refresh. `failed` counts operations unable to complete.
+Inspect resource outcomes as well as the process exit. Status is inspection only.
+
+```sh
+SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:check --area koblenz-neuendorf
+SOURCE_REFRESH_DATABASE_URL="$(ar_local_url ar_source_writer)" pnpm sources:refresh --area koblenz-neuendorf
+SOURCE_REFRESH_DATABASE_URL="$(ar_local_url ar_source_writer)" pnpm sources:refresh --household
+SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:status --area koblenz-neuendorf
+pnpm --filter @abfall-radar/api build
+SOURCE_STORAGE=postgres SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" \
+  NODE_ENV=production HOST=127.0.0.1 PORT=3210 pnpm --filter @abfall-radar/api start
+```
+
+From a second terminal check the running server. Adjust the dates to the published editions.
+
+```sh
+curl -fsS 'http://127.0.0.1:3210/health'
+curl -fsS 'http://127.0.0.1:3210/api/v1/providers/koblenz-servicebetrieb/service-areas/koblenz-neuendorf/collection-events?from=2026-12-23&to=2027-01-31&coverage=partial'
+curl -fsS 'http://127.0.0.1:3210/api/v1/providers/koblenz-servicebetrieb/household-rules'
+```
+
+Stop only the foreground API with Ctrl-C. The scope `--area koblenz-neuendorf --edition calendar-2027`
+selects a single registered source for checking or refreshing. Status reports the entire coherent
+area. For deliberate full initial population use `--all` once instead of the two refreshes above.
+It processes household and the registered areas sequentially. There is no implicit full refresh.
+
+```sh
+SOURCE_REFRESH_DATABASE_URL="$(ar_local_url ar_source_writer)" pnpm sources:refresh --all
+SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:status
+```
+
+To inspect history locally and then discard **only this example's cluster** run
+
+```sh
+psql -X -h "$AR_PG_DIR" -U ar_source_reader -d postgres <<'SQL'
+SELECT provider, scope, version, accepted_at, fingerprint FROM ar_source.publication ORDER BY 1,2,3;
+SELECT provider, scope, generation, version, outcome, completed_at, due_at
+FROM ar_source.observation ORDER BY 1,2,3;
+SELECT provider, scope, revision, generation, fingerprint, reason
+FROM ar_source.declaration ORDER BY 1,2,3;
+SQL
+pg_ctl -D "$AR_PG_DIR/data" -m fast -w stop
+case "$AR_PG_DIR" in /tmp/abfall-radar-dev.????????) rm -r -- "$AR_PG_DIR" ;; esac
+unset AR_PG_DIR
+```
+
+## Configuration and least privilege
+
+Supply a connection through the process environment only. Never pass it in command arguments, a client
+environment, a log, a build input or a repository file. For a future dedicated shared database,
+an administrator must create the roles first and restrict public access as above on that database.
+Use a trusted private secret manager for login credentials. Do not share ownership, role membership,
+superuser privileges, schema creation or public schema writes with either application role.
+
+| Environment variable | Only needed by | Minimum privileges |
+| --- | --- | --- |
+| `SOURCE_MIGRATION_DATABASE_URL` | `sources:migrate` | CONNECT and CREATE on the dedicated database, ownership of `ar_source` and its objects |
+| `SOURCE_REFRESH_DATABASE_URL` | `sources:refresh` | CONNECT, schema USAGE, SELECT on all four tables and INSERT on publication, observation and declaration |
+| `SOURCE_READ_DATABASE_URL` | API, `sources:status`, `sources:check` | CONNECT, schema USAGE, SELECT on all four tables |
+
+Use a direct standard PostgreSQL endpoint and a URL of the form
+`postgresql://<role>:<encoded-password>@<host>:<port>/<database>?sslmode=verify-full`.
+Use DNS names matching the certificate, a trusted CA and an alphanumeric database name with
+optional hyphens or underscores. The driver requires verified TLS for remote hosts. Use Node's
+trusted CA configuration if a private CA is needed. Only loopback and local sockets permit cleartext.
+Unsupported parameters and weaker remote SSL modes fail validation. See
+[node-postgres TLS](https://node-postgres.com/features/ssl) and
+[PostgreSQL privileges](https://www.postgresql.org/docs/18/ddl-priv.html).
+
+`SOURCE_STORAGE=postgres` requires the reader URL. Supplying the URL alone selects PostgreSQL.
+`SOURCE_STORAGE=local` and a reader URL together are invalid. Production must choose a mode.
+Local retrieves requested sources on demand and loses its ledger on restart. The persistent API
+has no upstream fallback or write path. Each API pool allows four connections with a 2 s
+connection wait, 3.5 s statement timeout, 2 s lock timeout, 4.5 s query timeout, 5 s idle
+transaction timeout and 10 s idle connection lifetime. Budget for each replica and publisher.
+SIGTERM and SIGINT close Fastify and the pool. The health endpoint is liveness only.
+
+## Upgrade and release order
+
+1. Inventory the schema and deployed binaries. For a populated schema 001, stop publication and
+   roll out this bridge reader while 001 is still installed. Check both endpoints. Drain the
+   original processes before installing 002. They require exactly 001 and will refuse 002.
+   New readers can read exact 001, but the new commands and writes require 002.
+2. As the schema owner run `pnpm sources:migrate` with `SOURCE_MIGRATION_DATABASE_URL` set.
+   Migration 002 adds the declaration history and grants without rewriting existing rows.
+   Verify a repeat is a no-op. A reader or writer URL must fail even when current. After 002
+   the rollback floor is this bridge release. Never delete migration records to trick old code.
+3. For this upgrade, activate the original reviewed catalogue first. For later releases deploy the
+   new reader and publisher together. Keep the prior compatible readers available until tested.
+   Use `pnpm sources:status --all` and compare active and proposed serials, hashes, applicable
+   coverage and resource checks. An unactivated scope reports `activate`. Review the dry run,
+   refresh the intended scopes and verify `current` and the activation generation. The ordinary
+   refresh is the transition operation. It can activate a reviewed declaration even if upstream
+   fails. Only a successful applicable check can verify that source. Review pending reasons and
+   real responses before routing traffic. Keep writers at the highest activated release.
+4. To roll back a compatible application, stop its writes first. Return to the previous 002-aware
+   readers. They can serve compatible known calendars and the committed household rule set.
+   They cannot extend their catalogue with an unknown year. Incompatible editions can remain
+   unavailable. Restore the newer publisher and reader to recover that coverage. Redeployment
+   with the same serial and hash reuses the activation. To undo a mistaken definition, deploy
+   a newly reviewed higher serial and refresh. Reintroduced editions require a whole check.
+   Municipal corrections still require authoritative revisions. A future incompatible payload
+   or schema needs its own bridge before rollout.
+
+### When the municipality publishes another annual calendar
+
+Review the municipal listing and the actual files for each area. Confirm edition identity,
+period, exact allowlisted locations, MIME types, time zone, mapping and declared categories.
+Add the evidence and new stable edition IDs to the provider catalogue. Retain the previous
+year through overlap. For household changes independently review and transcribe the published
+parity and table, pins, period and replacement authority. Never derive them from last year.
+Keep `announcementsReviewedThrough` at 2026-09-23 until a person reviews new evidence.
+Increment `calendarRevision` or `household.revision` in
+`apps/api/src/sources/registration.ts` with the corresponding code change. Include tests and
+independent review. Even a credit-only edit needs a new serial.
+
+After deployment use the scoped credentials from the roles table in separate environments.
+The following commands contact the sources except for status. Run an area first, then all
+reviewed scopes if the catalogue change is city-wide. Use a whole area for release transitions.
+An edition filter limits retrieval only, while activation applies to the whole scope.
+
+```sh
+pnpm sources:status --all
+pnpm sources:check --area koblenz-neuendorf
+pnpm sources:refresh --area koblenz-neuendorf
+pnpm sources:status --area koblenz-neuendorf
+pnpm sources:check --all
+pnpm sources:refresh --all
+pnpm sources:status --all
+```
+
+Compare actual API coverage at both sides of the boundary, a moved collection, a gap if any,
+the new horizon and household checks. Retire a year only through a later reviewed catalogue
+revision. Keep its edition ID reserved. Old ledger leaders, cancellations and revision ceilings
+remain in history. A changed URL, origin, period, mapping or other material input makes old
+files and validators ineligible. Require a complete validated retrieval. A name or attribution
+change alone does not reset verification. No URL, rule or serial can be supplied on the CLI.
+
+### Recover a partial batch
+
+`--all` processes household and the 34 registered areas sequentially. A scope failure emits
+`provider`, `scope` and `error.code`, then processing continues. Exit 1 takes precedence over 2.
+Completed scopes stay committed. Inspect status and rerun only failed or pending scopes, using
+`--household` or `--area ID`. A global configuration, privilege, migration or connection failure
+stops the batch. Check status after restoring access, including when a commit reply was lost.
+
+- For `older-release` restore the newer writer. For `revision-reused` compare the reviewed
+  inputs and publish a new serial. For `invalid-declaration` correct the reviewed catalogue.
+- For `stale-plan`, `transaction-conflict` or `lock-timeout` inspect competing operations and
+  retrieve again. PostgreSQL advisory locks are cooperative. A trusted reader can also hold
+  one despite having no write privileges. Restrict access to dedicated roles, investigate
+  contention via `pg_locks` and respect the two-second lock timeout. Never stop unrelated sessions.
+- For `invalid-source-state` or `publication-rejected` inspect the scope’s immutable history
+  and schema as an administrator. Resolve corruption through a reviewed repair migration.
+  Never mutate a published row from the application.
+
+## Migration, cutover and recovery
+
+1. Run `sources:migrate` as migrator before population. Apply numbered SQL files in order.
+   Add a new script and its SHA-256 to the migration list in `src/sources/postgres.ts` for each
+   schema change. Never edit an applied script. The transaction holds an exclusive migration
+   advisory lock. Repeating the command on matching history does nothing. A failed transaction
+   rolls back. Resolve missing roles or grants and rerun. On unexpected history or partial schema
+   stop writers, inspect `ar_source.migration` and the actual tables as administrator, compare with
+   the trusted release and use a reviewed repair migration. Never forge a checksum to force a start.
+2. Before any separately authorized cutover, populate and compare status with the expected catalogue.
+   Verify both sides of rollover, complete and partial coverage, unexpired checks, household
+   verification, review flags, and an API restart with the same database. Resolve pending conflicts
+   using the actual publication. A successful check alone cannot clear a disputed UID.
+3. Switch readers together to a populated primary. Avoid mixing local and durable readers behind
+   one origin. Keep the compatible API ahead of browser rollout. No request pins a client to a
+   process. Verify schedule reads, not just health. Do not cut over until Phase 5 can sustain
+   freshness. Neither a workflow nor any remote configuration is enabled here.
+4. Missing, unreachable or incompatible storage yields sanitized 503 responses. Restore access,
+   check the schema and retry. A subsequent request obtains a healthy connection. Empty schedules
+   without source evidence are unavailable. Invalid sources can return 502, and independent periods
+   remain available through partial requests. A calendar check is fresh for six hours unless a
+   failure intervenes. Stale use ends seven days after the last full check. Household check results
+   expire at six hours. During an upstream outage, a new household attempt can report unverified
+   under the existing policy. A known mismatch stays changed.
+5. On a stale plan or unknown commit outcome inspect status and history, then retrieve and plan
+   again. Compare versions using `publication.state` and `changes` together with the linked
+   `observation.resources`. Roll application code back only to a compatible reader with matching
+   schema history. For incompatible schema changes use a reviewed forward migration. A data
+   rollback is a compensating publication backed by a stronger official revision or a reviewed
+   higher declaration serial. Preserve high-water marks and history. Never point clients
+   at an old generation or silently switch to local mode to hide an outage.
+6. Retention is indefinite in Phase 4. Monitor table sizes and review outstanding scopes.
+   No job purges historical data. Any future archival operation must explicitly preserve current
+   dependencies, all replay barriers, disputes, human declarations and the ability to investigate
+   prior corrections. A future runner must bound requests, distinguish overdue checks from
+   failures, and retry contention by replanning.

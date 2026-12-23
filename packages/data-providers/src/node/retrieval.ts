@@ -133,7 +133,8 @@ const followAndRead = async (
   manifest: CollectionSourceManifest,
   fetchImpl: FetchLike,
   signal: AbortSignal,
-): Promise<string> => {
+  conditional: boolean,
+): Promise<string | null> => {
   let target = new URL(manifest.calendarUrl);
 
   assertApprovedOrigin(target, manifest.origin);
@@ -193,7 +194,8 @@ const followAndRead = async (
       continue;
     }
 
-    if (!response.ok) {
+    if (conditional && response.status === 304) return null;
+    if (response.status !== 200) {
       await cancelResponseBody(response);
       throw new SourceFailureError('status-rejected');
     }
@@ -227,20 +229,26 @@ const toFailure = (error: unknown, signal: AbortSignal): SourceFailureError => {
   });
 };
 
-export const retrieveCalendar = async ({
-  manifest,
-  fetch: fetchImpl,
-}: RetrieveCalendarOptions): Promise<string> => {
+export const retrieveRepresentation = async (
+  { manifest, fetch: fetchImpl }: RetrieveCalendarOptions,
+  conditional: boolean,
+): Promise<string | null> => {
   const controller = new AbortController();
   const deadline = setTimeout(() => {
     controller.abort();
   }, RETRIEVAL_DEADLINE_MS);
 
   try {
-    return await followAndRead(manifest, fetchImpl, controller.signal);
+    return await followAndRead(manifest, fetchImpl, controller.signal, conditional);
   } catch (error) {
     throw toFailure(error, controller.signal);
   } finally {
     clearTimeout(deadline);
   }
+};
+
+export const retrieveCalendar = async (options: RetrieveCalendarOptions): Promise<string> => {
+  const body = await retrieveRepresentation(options, false);
+  if (body === null) throw new SourceFailureError('status-rejected');
+  return body;
 };

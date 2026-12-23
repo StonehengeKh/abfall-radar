@@ -8,9 +8,8 @@
 # sync deliberately.
 #
 # Deliberately omitted:
-#   - no database. Nothing in this product persists server-side: the API holds an in-memory cache of
-#     official sources and every user setting lives in the browser. Adding one would be inventing a
-#     requirement.
+#   - no database provisioned or activated by this pilot. Persistent mode is an explicit
+#     later cutover. User settings always remain in the browser.
 #   - no cron job, no background worker, no keep-alive pinger. See the free-tier section of
 #     docs/deployment/render-runbook.md for what that costs and why it is not worked around here.
 #   - no secrets. Both services' configuration is public by nature — an origin and a log level — and
@@ -46,6 +45,9 @@ services:
       # The application defaults to 127.0.0.1, which would be unreachable, so this is not optional.
       - key: HOST
         value: 0.0.0.0
+      # Retain the on-demand pilot. See the source runbook before any explicit cutover.
+      - key: SOURCE_STORAGE
+        value: local
       - key: LOG_LEVEL
         value: info
       # Off in production by default; stated so the decision is visible rather than inferred.

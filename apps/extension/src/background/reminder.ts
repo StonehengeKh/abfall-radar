@@ -896,7 +896,9 @@ const remindOnce = async ({
    * Nothing due from the cache — the day unread, or read without a collection this person sees — refreshes once, so a
    * correction published since the cache was written is still discovered. One schedule refresh. Only split backend snapshots require a covering read.
    */
-  if (cachedDue.length === 0) {
+  // The durable reader does no municipal I/O. Consult it even for a
+  // positive cache hit so an accepted cancellation can stop delivery.
+  if (cachedDue.length === 0 || restored?.schedule.provenance.publication) {
     const refreshed = await refreshSchedule(gateway, selection, at);
 
     if (refreshed.kind === 'withdrawn') {
