@@ -1,3 +1,4 @@
+import { canSearchLaterYears } from '@abfall-radar/schedule-format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type ProviderVerification, verificationSignature } from '@/src/hooks/use-catalogue';
 import { createMessagingClient, type MessagingClient } from '@/src/messaging/client';
@@ -71,6 +72,7 @@ export interface UseScheduleInput {
 export interface UseScheduleResult {
   readonly view: ScheduleView;
   readonly refresh: () => void;
+  readonly loadMore: (to: string) => Promise<boolean>;
 }
 
 /**
@@ -493,7 +495,7 @@ export const useSchedule = ({
         }
       }
 
-      const schedule = await messaging.listCollectionEvents({
+      let schedule = await messaging.listCollectionEvents({
         providerId,
         serviceAreaId,
         from: requested.range.from,
@@ -505,6 +507,22 @@ export const useSchedule = ({
         return;
       }
 
+      if (
+        !schedule.ok &&
+        schedule.failure.kind === 'problem' &&
+        canSearchLaterYears(schedule.failure.code, requested.range.to, calendar.validity.to)
+      ) {
+        const wider = await messaging.listCollectionEvents({
+          providerId,
+          serviceAreaId,
+          from: requested.range.from,
+          to: calendar.validity.to,
+          browse: true,
+        });
+        if (!isCurrent()) return;
+        if (wider.ok || wider.failure.kind === 'withheld' || wider.failure.kind === 'cancelled')
+          schedule = wider;
+      }
       if (!schedule.ok) {
         // The cache stays exactly as it is. A refresh that failed is the one moment a stored schedule is
         // most worth showing, and it is labelled as stored either way.
@@ -552,5 +570,35 @@ export const useSchedule = ({
     phase: live.key === cacheKey ? live.phase : { kind: 'pending' },
   });
 
-  return { view, refresh };
+  const browsing = useRef<number | null>(null);
+  const loadMore = async (to: string): Promise<boolean> => {
+    const token = latestLive.current;
+    if (!selection || view.kind !== 'live' || browsing.current === token) return false;
+    const from = view.uncovered.reduce(
+      (min, p) => (p.from < min ? p.from : min),
+      view.displayRange.from,
+    );
+    const messaging = dependencies.current.client ?? createMessagingClient();
+    browsing.current = token;
+    try {
+      const result = await messaging.listCollectionEvents({ ...selection, from, to, browse: true });
+      if (token !== latestLive.current) return false;
+      if (!result.ok) {
+        // A dispute or withdrawal invalidates even the page already shown.
+        if (result.failure.kind === 'withheld' || result.failure.kind === 'cancelled') {
+          setRestore(NO_RESTORE);
+          setLive({ key: cacheKey, phase: { kind: 'failed', failure: result.failure } });
+        }
+        return false;
+      }
+      // A reordered response could not extend the requested range. Keep
+      // the visible pages and allow another attempt.
+      if (result.data.kind !== 'live') return false;
+      setLive({ key: cacheKey, phase: { kind: 'succeeded', schedule: result.data.schedule } });
+      return true;
+    } finally {
+      if (browsing.current === token) browsing.current = null;
+    }
+  };
+  return { view, refresh, loadMore };
 };

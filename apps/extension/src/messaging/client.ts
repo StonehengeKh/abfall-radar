@@ -160,6 +160,7 @@ export interface MessagingClient {
     readonly serviceAreaId: string;
     readonly from: string;
     readonly to: string;
+    readonly browse?: true;
   }): Promise<MessagingResult<CollectionEventsPayload>>;
   /** The local restore: no request is issued, so `null` means nothing trustworthy is cached. */
   restoreCachedSchedule(input: {
@@ -268,9 +269,16 @@ export const createMessagingClient = (sendImpl: SendMessage = defaultSend): Mess
     });
   },
 
-  async listCollectionEvents({ providerId, serviceAreaId, from, to }) {
+  async listCollectionEvents({ providerId, serviceAreaId, from, to, browse }) {
     return send({
-      request: { kind: 'list_collection_events', providerId, serviceAreaId, from, to },
+      request: {
+        kind: 'list_collection_events',
+        providerId,
+        serviceAreaId,
+        from,
+        to,
+        ...(browse ? { browse } : {}),
+      },
       send: sendImpl,
       parse: (reply) => {
         const parsed = ScheduleResponseSchema.safeParse(reply);

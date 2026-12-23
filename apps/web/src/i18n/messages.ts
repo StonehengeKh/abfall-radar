@@ -33,6 +33,15 @@ export interface StateMessages {
 
 export interface WebMessages {
   readonly states: Record<AppViewKind, StateMessages>;
+  /**
+   * `empty`, when the schedule shows fewer days than were asked for. The plain `empty` copy says the
+   * service publishes nothing and that this is no fault, which is untrue of days that could not be loaded.
+   */
+  readonly emptyIncomplete: StateMessages;
+  /** No official collection in the covered period, but calculated household collections are shown. */
+  readonly calculatedOnly: StateMessages;
+  /** As `calculatedOnly`, with some requested days not read: the notice naming them stays the reference. */
+  readonly calculatedOnlyIncomplete: StateMessages;
   readonly failures: Record<
     'network' | 'timeout' | 'invalid_response' | 'problem' | 'source_date_unavailable',
     string
@@ -156,6 +165,22 @@ export type Messages = Omit<ScheduleMessages, 'schedule' | 'household'> &
   };
 
 const de: WebMessages = {
+  calculatedOnly: {
+    heading: 'Ihre Abfuhrtermine',
+    body: 'Ihr Entsorger veröffentlicht für den abgedeckten Zeitraum keine Termine im Kalender. Angezeigt werden die aus seinen Regeln berechneten Termine.',
+    announcement: 'Abfuhrtermine geladen. Im abgedeckten Zeitraum nur berechnete Termine.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Ihre Abfuhrtermine',
+    body: 'Für die angezeigten Tage veröffentlicht Ihr Entsorger keine Termine im Kalender; angezeigt werden die aus seinen Regeln berechneten Termine. Für die übrigen Tage lesen Sie bitte den Hinweis unten.',
+    announcement:
+      'Abfuhrtermine geladen. Nur berechnete Termine; nicht alle Tage konnten geladen werden.',
+  },
+  emptyIncomplete: {
+    heading: 'Keine Termine im angezeigten Zeitraum',
+    body: 'Für die angezeigten Tage veröffentlicht Ihr Entsorger keine Termine. Für die übrigen Tage lesen Sie bitte den Hinweis unten.',
+    announcement: 'Keine Termine im angezeigten Zeitraum. Nicht alle Tage konnten geladen werden.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar kann den Dienst von dieser Seite aus nicht sicher erreichen',
@@ -306,6 +331,21 @@ const de: WebMessages = {
 };
 
 const en: WebMessages = {
+  calculatedOnly: {
+    heading: 'Your collection dates',
+    body: 'Your waste service publishes no calendar dates for the covered period. The dates shown are calculated from its rules.',
+    announcement: 'Collection dates loaded. Only calculated dates in the covered period.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Your collection dates',
+    body: 'Your waste service publishes no calendar dates for the days shown; the dates shown are calculated from its rules. For the other days, see the notice below.',
+    announcement: 'Collection dates loaded. Only calculated dates; not every day could be loaded.',
+  },
+  emptyIncomplete: {
+    heading: 'No collections in the period shown',
+    body: 'Your waste service publishes no collections for the days shown. For the other days, see the notice below.',
+    announcement: 'No collections in the period shown. Not every day could be loaded.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar cannot reach the service securely from this page',
@@ -455,6 +495,22 @@ const en: WebMessages = {
 };
 
 const uk: WebMessages = {
+  calculatedOnly: {
+    heading: 'Ваші дати вивезення',
+    body: 'Ваша служба не публікує в календарі дат на охоплений період. Показано дати, розраховані за її правилами.',
+    announcement: 'Дати вивезення завантажено. В охопленому періоді лише розраховані дати.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Ваші дати вивезення',
+    body: 'На показані дні ваша служба не публікує дат у календарі; показано дати, розраховані за її правилами. Щодо інших днів дивіться повідомлення нижче.',
+    announcement:
+      'Дати вивезення завантажено. Лише розраховані дати; не всі дні вдалося завантажити.',
+  },
+  emptyIncomplete: {
+    heading: 'У показаному періоді вивезень немає',
+    body: 'На показані дні ваша служба не публікує вивезень. Щодо інших днів дивіться повідомлення нижче.',
+    announcement: 'У показаному періоді вивезень немає. Не всі дні вдалося завантажити.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar не може безпечно звернутися до служби з цієї сторінки',
@@ -602,6 +658,21 @@ const uk: WebMessages = {
 };
 
 const ru: WebMessages = {
+  calculatedOnly: {
+    heading: 'Ваши даты вывоза',
+    body: 'Ваша служба не публикует в календаре дат на охваченный период. Показаны даты, рассчитанные по её правилам.',
+    announcement: 'Даты вывоза загружены. В охваченном периоде только рассчитанные даты.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Ваши даты вывоза',
+    body: 'На показанные дни ваша служба не публикует дат в календаре; показаны даты, рассчитанные по её правилам. О других днях смотрите сообщение ниже.',
+    announcement: 'Даты вывоза загружены. Только рассчитанные даты; не все дни удалось загрузить.',
+  },
+  emptyIncomplete: {
+    heading: 'В показанном периоде вывозов нет',
+    body: 'На показанные дни ваша служба не публикует вывозов. О других днях смотрите сообщение ниже.',
+    announcement: 'В показанном периоде вывозов нет. Не все дни удалось загрузить.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar не может безопасно обратиться к службе с этой страницы',

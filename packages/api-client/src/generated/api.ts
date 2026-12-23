@@ -145,6 +145,10 @@ export interface paths {
          *     Events are filtered on their local `date`, so a timed drop-off belongs to the day a person would look for it under rather than to the day of its UTC instant.
          *
          *     `meta` states where the data came from, when it was retrieved, which period the source covers, whether it is fresh or stale, and which waste types the source declares. `id` is opaque: its readable prefix exists for operators, and clients must not parse it.
+         *
+         *     An area may publish one official calendar per period, and the operator keeps the previous one online after publishing the next, so a range can span two calendars — December and January, for example. They are combined: a collection both restate appears once, a collection either cancels explicitly is removed, and a calendar that fails never removes another calendar’s collections.
+         *
+         *     By default (`coverage=complete`) a `200` means every day of the range was covered and read, which is the contract every earlier client relies on. With `coverage=partial` a response also succeeds when only some days could be read, and `meta.periods` says, day by day, which were read, which could not be, and which are not published; a client must not present an absence of events on an incomplete or unpublished day as no collection.
          */
         get: operations["listCollectionEvents"];
         put?: never;
@@ -707,7 +711,21 @@ export interface components {
             timeZone: string;
         };
         /**
-         * @description The waste types the source declares it contains. Declared by the source catalogue, never inferred from the events returned: an empty `data` array with a non-empty coverage list means "no collection in this range", which is a different statement from "this source does not cover this waste type".
+         * @description How the source collects one declared waste type. `modes` lists, without repetition, every `collectionMode` an event of that type can carry in this source.
+         * @example {
+         *       "wasteType": "hazardous",
+         *       "modes": [
+         *         "mobile_drop_off"
+         *       ]
+         *     }
+         */
+        WasteTypeModes: {
+            /** @enum {string} */
+            wasteType: "residual" | "bio" | "paper" | "yellow_bag" | "green_waste" | "christmas_tree" | "hazardous" | "small_electronics";
+            modes: ("curbside" | "mobile_drop_off")[];
+        };
+        /**
+         * @description The waste types the source declares it contains, and how it collects each. Declared by the source catalogue, never inferred from the events returned: an empty `data` array with a non-empty coverage list means "no collection in this range", which is a different statement from "this source does not cover this waste type". `collectionModes` names every declared type exactly once, in the order of `wasteTypes`; every event's `collectionMode` is one its type declares, so a client can refuse an event that would, for example, tell someone to put a category out at the kerb that the source accepts only at a drop-off.
          * @example {
          *       "wasteTypes": [
          *         "paper",
@@ -716,11 +734,50 @@ export interface components {
          *         "christmas_tree",
          *         "hazardous",
          *         "small_electronics"
+         *       ],
+         *       "collectionModes": [
+         *         {
+         *           "wasteType": "paper",
+         *           "modes": [
+         *             "curbside"
+         *           ]
+         *         },
+         *         {
+         *           "wasteType": "yellow_bag",
+         *           "modes": [
+         *             "curbside"
+         *           ]
+         *         },
+         *         {
+         *           "wasteType": "green_waste",
+         *           "modes": [
+         *             "curbside"
+         *           ]
+         *         },
+         *         {
+         *           "wasteType": "christmas_tree",
+         *           "modes": [
+         *             "curbside"
+         *           ]
+         *         },
+         *         {
+         *           "wasteType": "hazardous",
+         *           "modes": [
+         *             "mobile_drop_off"
+         *           ]
+         *         },
+         *         {
+         *           "wasteType": "small_electronics",
+         *           "modes": [
+         *             "mobile_drop_off"
+         *           ]
+         *         }
          *       ]
          *     }
          */
         ScheduleCoverage: {
             wasteTypes: ("residual" | "bio" | "paper" | "yellow_bag" | "green_waste" | "christmas_tree" | "hazardous" | "small_electronics")[];
+            collectionModes: components["schemas"]["WasteTypeModes"][];
         };
         /**
          * @description The inclusive range that was requested and filtered on.
@@ -735,7 +792,56 @@ export interface components {
             /** Format: date */
             to: string;
         };
-        /** @description Provenance for the events in this response. `freshness` is `stale` when the last refresh failed and a previously retrieved schedule is being served; `retrievedAt` then remains the timestamp of that last successful retrieval, so a response never claims to be newer than it is. */
+        /**
+         * @description What can be said about the days of one period. `fresh` and `stale`: every official calendar responsible for those days was read — currently, or from a retained retrieval — so a day without events has no collection. `unavailable` (could not be reached) and `invalid` (reached but unusable): a responsible calendar could not be read, so the events shown may be incomplete and a day without events says nothing. A day is also `invalid` when every calendar was read but the day cannot be vouched for: a collection an earlier retrieval confirmed and the latest one omits without cancelling it, or two versions of one entry that contradict each other. Such a collection is withheld rather than shown or silently dropped. `not_published`: no official calendar declares those days.
+         * @enum {string}
+         */
+        CoverageState: "fresh" | "stale" | "unavailable" | "invalid" | "not_published";
+        /**
+         * @description A contiguous run of days of the requested range that share one coverage state.
+         * @example {
+         *       "from": "2026-12-20",
+         *       "to": "2026-12-31",
+         *       "state": "fresh"
+         *     }
+         */
+        CoveragePeriod: {
+            /** Format: date */
+            from: string;
+            /** Format: date */
+            to: string;
+            state: components["schemas"]["CoverageState"];
+        };
+        /**
+         * @description One official calendar this response was computed from, and the retrieval its accepted state comes from. For the same `id`, a later `retrievedAt` is newer evidence and an equal one is the same state, so two responses for one area can be put in order calendar by calendar — which the single oldest `meta.retrievedAt` cannot do. The order holds within one server process; a value from another process or after a restart says nothing about order.
+         * @example {
+         *       "id": "calendar-2027",
+         *       "retrievedAt": "2026-12-20T09:00:00.000Z"
+         *     }
+         */
+        EditionEvidence: {
+            id: string;
+            /** Format: date-time */
+            retrievedAt: string;
+        };
+        /**
+         * @description A contiguous run of days of the requested range whose answers depend on the same official calendars. `editions` names them by `meta.editions[].id`: every calendar that could publish about those days and every calendar that decided an entry touching them — the calendars a request for one of those days alone would consult. The dependency set may change on a move. Use snapshot for area-wide invalidation. An empty list means nothing usable is stated about those days.
+         * @example {
+         *       "from": "2027-02-01",
+         *       "to": "2027-05-02",
+         *       "editions": [
+         *         "calendar-2027"
+         *       ]
+         *     }
+         */
+        BasisRun: {
+            /** Format: date */
+            from: string;
+            /** Format: date */
+            to: string;
+            editions: string[];
+        };
+        /** @description Provenance for the events in this response. An area can publish one official calendar per period — typically one per year, with the previous one still online — and a response may combine several. `validFrom` and `validTo` are the envelope of every calendar the area publishes. `freshness` is `stale` when any calendar that contributed was served from a previous retrieval because its last refresh failed, and `retrievedAt` is the **oldest** successful retrieval behind the response, so it never claims to be newer than any part of it. `periods` partitions the requested range, in order and without overlap, by what can be said about each day; with `coverage=complete` every period is `fresh` or `stale`. `editions` names the accepted state of each calendar behind the response, while `snapshot` orders area-wide changes including outside the range. `basis` partitions the requested range, in order and without overlap, by the calendars each day's answer depends on; added later than the other members, so a client must accept a response without it and then treat every calendar in `editions` as the basis of every day. */
         CollectionEventMeta: {
             provider: components["schemas"]["Provider"];
             serviceArea: components["schemas"]["ScheduleServiceArea"];
@@ -750,6 +856,21 @@ export interface components {
             freshness: "fresh" | "stale";
             coverage: components["schemas"]["ScheduleCoverage"];
             range: components["schemas"]["ScheduleRange"];
+            periods: components["schemas"]["CoveragePeriod"][];
+            editions: components["schemas"]["EditionEvidence"][];
+            /** @description All accepted edition retrievals for this area in this provider process, including files outside the range. The set may shrink after restart. A missing edition gives no evidence about it. Retrieval clocks do not order source revisions. Only periods in this response authorize presentation. */
+            snapshot?: components["schemas"]["EditionEvidence"][];
+            /** @description Leading source statements touching this range. The opaque key is scoped to the provider and area. Order only within a key by sequence, then by modification time when both have one. May veto a replay, never grants coverage. */
+            revisions?: {
+                key: string;
+                sequence: number;
+                modified: string | null;
+                cancelled: boolean;
+                ids: string[];
+            }[];
+            /** @description Independent confirmations from a neighbouring publication on unavailable days. Only for checking corrections against a retained schedule. Never implies that the day has been read in full. */
+            spillovers?: components["schemas"]["CollectionEvent"][];
+            basis: components["schemas"]["BasisRun"][];
         };
         /**
          * @description The official collection events inside the requested range, with the provenance of the source they came from.
@@ -815,12 +936,84 @@ export interface components {
          *             "christmas_tree",
          *             "hazardous",
          *             "small_electronics"
+         *           ],
+         *           "collectionModes": [
+         *             {
+         *               "wasteType": "paper",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "yellow_bag",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "green_waste",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "christmas_tree",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "hazardous",
+         *               "modes": [
+         *                 "mobile_drop_off"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "small_electronics",
+         *               "modes": [
+         *                 "mobile_drop_off"
+         *               ]
+         *             }
          *           ]
          *         },
          *         "range": {
          *           "from": "2026-01-01",
          *           "to": "2026-12-31"
-         *         }
+         *         },
+         *         "periods": [
+         *           {
+         *             "from": "2026-01-01",
+         *             "to": "2026-12-31",
+         *             "state": "fresh"
+         *           }
+         *         ],
+         *         "editions": [
+         *           {
+         *             "id": "calendar-2026",
+         *             "retrievedAt": "2026-07-29T08:14:02.000Z"
+         *           },
+         *           {
+         *             "id": "calendar-2027",
+         *             "retrievedAt": "2026-07-29T08:14:02.000Z"
+         *           }
+         *         ],
+         *         "basis": [
+         *           {
+         *             "from": "2026-01-01",
+         *             "to": "2026-11-30",
+         *             "editions": [
+         *               "calendar-2026"
+         *             ]
+         *           },
+         *           {
+         *             "from": "2026-12-01",
+         *             "to": "2026-12-31",
+         *             "editions": [
+         *               "calendar-2026",
+         *               "calendar-2027"
+         *             ]
+         *           }
+         *         ]
          *       }
          *     }
          * @example {
@@ -885,12 +1078,201 @@ export interface components {
          *             "christmas_tree",
          *             "hazardous",
          *             "small_electronics"
+         *           ],
+         *           "collectionModes": [
+         *             {
+         *               "wasteType": "paper",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "yellow_bag",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "green_waste",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "christmas_tree",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "hazardous",
+         *               "modes": [
+         *                 "mobile_drop_off"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "small_electronics",
+         *               "modes": [
+         *                 "mobile_drop_off"
+         *               ]
+         *             }
          *           ]
          *         },
          *         "range": {
          *           "from": "2026-01-01",
          *           "to": "2026-12-31"
+         *         },
+         *         "periods": [
+         *           {
+         *             "from": "2026-01-01",
+         *             "to": "2026-12-31",
+         *             "state": "stale"
+         *           }
+         *         ],
+         *         "editions": [
+         *           {
+         *             "id": "calendar-2026",
+         *             "retrievedAt": "2026-07-27T05:02:11.000Z"
+         *           },
+         *           {
+         *             "id": "calendar-2027",
+         *             "retrievedAt": "2026-07-29T08:14:02.000Z"
+         *           }
+         *         ],
+         *         "basis": [
+         *           {
+         *             "from": "2026-01-01",
+         *             "to": "2026-11-30",
+         *             "editions": [
+         *               "calendar-2026"
+         *             ]
+         *           },
+         *           {
+         *             "from": "2026-12-01",
+         *             "to": "2026-12-31",
+         *             "editions": [
+         *               "calendar-2026",
+         *               "calendar-2027"
+         *             ]
+         *           }
+         *         ]
+         *       }
+         *     }
+         * @example {
+         *       "data": [
+         *         {
+         *           "id": "koblenz-servicebetrieb-koblenz-stadtmitte-paper-2026-12-21-1a2b3c4d5e6f7081",
+         *           "serviceAreaId": "koblenz-stadtmitte",
+         *           "wasteType": "paper",
+         *           "date": "2026-12-21",
+         *           "title": "Altpapier",
+         *           "source": "municipal_ics",
+         *           "collectionMode": "curbside",
+         *           "timing": {
+         *             "kind": "all_day"
+         *           }
          *         }
+         *       ],
+         *       "meta": {
+         *         "provider": {
+         *           "id": "koblenz-servicebetrieb",
+         *           "name": "Kommunaler Servicebetrieb",
+         *           "sourceKind": "official_ics"
+         *         },
+         *         "serviceArea": {
+         *           "id": "koblenz-stadtmitte",
+         *           "locality": "Koblenz",
+         *           "name": "Stadtmitte"
+         *         },
+         *         "source": {
+         *           "name": "Kommunaler Servicebetrieb",
+         *           "landingPageUrl": "https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/",
+         *           "attribution": "Kommunaler Servicebetrieb, Koblenz",
+         *           "timeZone": "Europe/Berlin"
+         *         },
+         *         "retrievedAt": "2026-07-29T08:14:02.000Z",
+         *         "validFrom": "2026-01-01",
+         *         "validTo": "2027-12-31",
+         *         "freshness": "fresh",
+         *         "coverage": {
+         *           "wasteTypes": [
+         *             "paper",
+         *             "yellow_bag",
+         *             "green_waste",
+         *             "christmas_tree",
+         *             "hazardous",
+         *             "small_electronics"
+         *           ],
+         *           "collectionModes": [
+         *             {
+         *               "wasteType": "paper",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "yellow_bag",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "green_waste",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "christmas_tree",
+         *               "modes": [
+         *                 "curbside"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "hazardous",
+         *               "modes": [
+         *                 "mobile_drop_off"
+         *               ]
+         *             },
+         *             {
+         *               "wasteType": "small_electronics",
+         *               "modes": [
+         *                 "mobile_drop_off"
+         *               ]
+         *             }
+         *           ]
+         *         },
+         *         "range": {
+         *           "from": "2026-12-20",
+         *           "to": "2027-01-31"
+         *         },
+         *         "periods": [
+         *           {
+         *             "from": "2026-12-20",
+         *             "to": "2026-12-31",
+         *             "state": "fresh"
+         *           },
+         *           {
+         *             "from": "2027-01-01",
+         *             "to": "2027-01-31",
+         *             "state": "unavailable"
+         *           }
+         *         ],
+         *         "editions": [
+         *           {
+         *             "id": "calendar-2026",
+         *             "retrievedAt": "2026-07-29T08:14:02.000Z"
+         *           }
+         *         ],
+         *         "basis": [
+         *           {
+         *             "from": "2026-12-20",
+         *             "to": "2027-01-31",
+         *             "editions": [
+         *               "calendar-2026"
+         *             ]
+         *           }
+         *         ]
          *       }
          *     }
          */
@@ -915,7 +1297,7 @@ export interface components {
             timestamp: string;
         };
         /**
-         * @description Which bin the operator empties in an even ISO calendar week and which in an odd one. Stated as data because it is a municipal rule, not a property of waste collection.
+         * @description Which bin the operator empties in an even ISO calendar week and which in an odd one. Stated as data because it is a municipal rule, not a property of waste collection. Only `residual` and `bio`: a calculated day is a curbside instruction, so no other category may be named.
          * @example {
          *       "even": "bio",
          *       "odd": "residual"
@@ -923,9 +1305,9 @@ export interface components {
          */
         WeekParityRule: {
             /** @enum {string} */
-            even: "residual" | "bio" | "paper" | "yellow_bag" | "green_waste" | "christmas_tree" | "hazardous" | "small_electronics";
+            even: "residual" | "bio";
             /** @enum {string} */
-            odd: "residual" | "bio" | "paper" | "yellow_bag" | "green_waste" | "christmas_tree" | "hazardous" | "small_electronics";
+            odd: "residual" | "bio";
         };
         /**
          * @description One published change of collection date, keyed by the date the regular rule would produce. `actualDate` may be earlier (Vorverlegung) or later (Nachverlegung) and may fall in another ISO week; the waste type is still decided by the nominal week. A client applies at most one replacement per nominal date and never chains them.
@@ -1274,6 +1656,11 @@ export interface operations {
                  * @example 2026-03-31
                  */
                 to: string;
+                /**
+                 * @description What a `200` promises about the range. `complete`, the default, answers only when every day of the range is covered by an official calendar that could be read, exactly as before editions existed. `partial` also answers when some days could not be read, are not published, or cannot currently be vouched for, and says which in `meta.periods`; it permits a covering read up to the full declared validity (complete requests remain limited to 366 days), still fails when no day of the range could be read, and — like `complete` — a range reaching outside the declared validity envelope is refused with `422` before any calendar is read.
+                 * @example partial
+                 */
+                coverage?: "complete" | "partial";
             };
             header?: never;
             path: {

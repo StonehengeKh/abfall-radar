@@ -1,6 +1,8 @@
+import { householdCollectionsIn } from '@abfall-radar/schedule-format';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { PresentationProvider } from '@/src/i18n/copy';
 import { deriveScheduleView } from '@/src/schedule/view-state';
 import { curbsideEvent, mobileDropOffEvent, restoredSchedule, schedule } from '@/src/test/fixtures';
 import { DashboardView } from './dashboard-view';
@@ -671,6 +673,68 @@ describe('the live refresh phase', () => {
   it('reports range-not-covered rather than a failure when the window is outside validity', () => {
     expect(cachedWith({ kind: 'outside_validity' })).toEqual({ kind: 'range_not_covered' });
   });
+
+  /*
+   * Revision 4 of Phase 3 (finding D). A refresh the worker withheld — two valid answers contradict each other about
+   * every requested day — used to arrive as `invalid_response`, and a restored entry still on screen stayed there,
+   * presenting the very day the worker had just disputed. It is its own state now, ranked above the restore.
+   */
+  it('shows the withheld periods instead of a restored schedule, and never a collection on them', async () => {
+    const periods = [
+      { from: '2026-03-10', to: '2026-03-10', state: 'invalid' as const },
+      { from: '2026-03-11', to: '2026-05-30', state: 'unavailable' as const },
+    ];
+    const view = cachedWith({
+      kind: 'failed',
+      failure: { kind: 'withheld', operation: 'listCollectionEvents', periods },
+    });
+
+    expect(view).toEqual({ kind: 'withheld', periods });
+
+    const { onRetry } = renderView(view);
+    const notice = screen.getByTestId('withheld-notice');
+
+    expect(within(notice).getByText('Termine zurückgehalten')).toBeInTheDocument();
+    // Withholding can be a local decision after a successful HTTP response.
+    expect(
+      within(notice).getAllByText(/^Termine für .+ konnten nicht bestätigt werden\./),
+    ).toHaveLength(2);
+    expect(notice).toHaveTextContent('10.03.2026');
+    expect(notice).toHaveTextContent('11.03.2026 – 30.05.2026');
+    expect(notice).not.toHaveTextContent('konnten gerade nicht geladen werden');
+    expect(screen.queryByTestId('next-collection')).toBeNull();
+    expect(screen.queryByText(/Keine Abholung/)).toBeNull();
+
+    await userEvent.click(within(notice).getByRole('button', { name: 'Erneut versuchen' }));
+
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['uk', 'ru'] as const)(
+    'handles a %s year abbreviation in the unverified range',
+    (locale) => {
+      render(
+        <PresentationProvider locale={locale} appearance="light">
+          <DashboardView
+            view={{
+              kind: 'withheld',
+              periods: [{ from: '2027-02-08', to: '2027-05-09', state: 'unavailable' }],
+            }}
+            visibleWasteTypes={['paper']}
+            onOpenSettings={vi.fn()}
+            onRetry={vi.fn()}
+            referenceDate={referenceDate}
+          />
+        </PresentationProvider>,
+      );
+      const notice = screen.getByTestId('withheld-notice');
+      expect(notice).toHaveTextContent(/2027.+2027/);
+      expect(notice).toHaveTextContent(
+        locale === 'uk' ? /не вдалося підтвердити/i : /не удалось подтвердить/i,
+      );
+      expect(notice).not.toHaveTextContent('..');
+    },
+  );
 });
 
 /**
@@ -951,5 +1015,207 @@ describe('DashboardView household source links', () => {
 
     expect(notices).toHaveTextContent('Erster Hinweis');
     expect(notices).toHaveTextContent('Zweiter Hinweis');
+  });
+});
+
+/**
+ * A live schedule that is complete for only part of what was requested.
+ *
+ * At the year boundary one calendar can be read while the other cannot. The schedule shown is the part that
+ * was read, and the rest is named before the schedule, with its days and its reason, so an empty January is
+ * never read as "nothing scheduled".
+ */
+describe('DashboardView with days the API could not read', () => {
+  const decemberOnly = (state: 'unavailable' | 'invalid' | 'not_published' | 'fresh') =>
+    deriveScheduleView({
+      hasSelection: true,
+      phase: {
+        kind: 'succeeded',
+        schedule: {
+          ...schedule({
+            servedRange: { from: '2026-12-20', to: '2026-12-31' },
+            events: [curbsideEvent('2026-12-29')],
+          }),
+          uncovered: [{ from: '2027-01-01', to: '2027-01-31', state }],
+        },
+      },
+    });
+
+  it('says which days could not be loaded, before the schedule', () => {
+    renderView(decemberOnly('unavailable'));
+
+    const notice = screen.getByTestId('uncovered-notice');
+
+    expect(notice).toHaveTextContent(
+      'Die offiziellen Termine für 01.01.2027 – 31.01.2027 konnten gerade nicht geladen werden.',
+    );
+    // Before the schedule in document order, so it is read first.
+    expect(
+      notice.compareDocumentPosition(featured()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('treats an invalid calendar as not loaded, not as an empty one', () => {
+    renderView(decemberOnly('invalid'));
+
+    expect(screen.getByTestId('uncovered-notice')).toHaveTextContent(
+      /konnten gerade nicht geladen werden/,
+    );
+  });
+
+  it('says plainly when no calendar is published yet', () => {
+    renderView(decemberOnly('not_published'));
+
+    expect(screen.getByTestId('uncovered-notice')).toHaveTextContent(
+      'Für 01.01.2027 – 31.01.2027 hat der Betrieb noch keine offiziellen Termine veröffentlicht.',
+    );
+  });
+
+  it('names read days it cannot present after a gap', () => {
+    renderView(decemberOnly('fresh'));
+
+    expect(screen.getByTestId('uncovered-notice')).toHaveTextContent(/werden nicht angezeigt/);
+  });
+
+  it('still shows the December collection it did read', () => {
+    renderView(decemberOnly('unavailable'));
+
+    expect(featured()).toHaveTextContent(/Altpapier/);
+  });
+
+  it('does not call the later days unpublished when nothing more was read', () => {
+    renderView(
+      deriveScheduleView({
+        hasSelection: true,
+        phase: {
+          kind: 'succeeded',
+          schedule: {
+            ...schedule({ servedRange: { from: '2026-03-01', to: '2026-03-31' }, events: [] }),
+            uncovered: [{ from: '2026-04-01', to: '2026-05-30', state: 'unavailable' }],
+          },
+        },
+      }),
+    );
+
+    expect(screen.getByTestId('countdown-none')).toHaveTextContent(
+      'Im angezeigten Zeitraum keine weiteren Abfuhrtermine',
+    );
+    expect(document.body).not.toHaveTextContent('Keine weiteren Abfuhrtermine veröffentlicht');
+  });
+
+  it('shows no such notice when the whole range was read', () => {
+    renderView(liveView({ events: [curbsideEvent('2026-03-10')] }));
+
+    expect(screen.queryByTestId('uncovered-notice')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['en', /could not be loaded right now/],
+    ['uk', /зараз не вдалося завантажити/],
+    ['ru', /сейчас не удалось загрузить/],
+  ] as const)('is translated in %s', (locale, expected) => {
+    render(
+      <PresentationProvider appearance="system" locale={locale}>
+        <DashboardView
+          view={decemberOnly('unavailable')}
+          visibleWasteTypes={[...ALL_VISIBLE]}
+          onOpenSettings={vi.fn()}
+          onRetry={vi.fn()}
+          referenceDate={new Date('2026-12-20T10:00:00Z')}
+        />
+      </PresentationProvider>,
+    );
+
+    expect(screen.getByTestId('uncovered-notice')).toHaveTextContent(expected);
+  });
+});
+
+/**
+ * The popup's empty state, decided from what it actually lists.
+ *
+ * The website once announced "no collections" while listing a calculated bin, because its copy followed the
+ * official response alone. The popup derives its empty panel from the one ordered list of official **and**
+ * calculated collections; these pin that, with the official days that could not be read still named.
+ */
+describe('DashboardView empty state with calculated collections', () => {
+  const RULES = {
+    providerId: 'koblenz-servicebetrieb',
+    cityId: 'koblenz',
+    editions: [
+      {
+        editionId: 'koblenz-2026',
+        weekYear: 2026,
+        coverage: { from: '2026-01-01', to: '2026-12-26' },
+        replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
+        parity: { even: 'bio' as const, odd: 'residual' as const },
+        replacements: [],
+        source: {
+          name: 'Kommunaler Servicebetrieb',
+          attribution: 'Kommunaler Servicebetrieb, Koblenz',
+          landingPageUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+          replacementsSourceUrl: 'https://servicebetrieb.koblenz.de/downloads/x.jpg',
+          parityRuleSourceUrl:
+            'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+          timeZone: 'Europe/Berlin',
+        },
+        revision: '2026.1',
+        announcementsReviewedThrough: '2026-09-23',
+        checks: {
+          table: 'verified' as const,
+          parityRule: 'verified' as const,
+          tableLink: 'verified' as const,
+        },
+        verification: 'verified' as const,
+      },
+    ],
+    checkedAt: '2026-09-23T08:00:00.000Z',
+  };
+
+  /** March read, April not: the official calendar has nothing in March. */
+  const partialEmpty = () =>
+    deriveScheduleView({
+      hasSelection: true,
+      phase: {
+        kind: 'succeeded',
+        schedule: {
+          ...schedule({ events: [], servedRange: { from: '2026-03-01', to: '2026-03-31' } }),
+          uncovered: [{ from: '2026-04-01', to: '2026-05-30', state: 'unavailable' }],
+        },
+      },
+    });
+
+  const renderWith = (household: ReturnType<typeof householdCollectionsIn> | null) =>
+    render(
+      <DashboardView
+        view={partialEmpty()}
+        visibleWasteTypes={[...ALL_VISIBLE]}
+        onOpenSettings={vi.fn()}
+        onRetry={vi.fn()}
+        referenceDate={referenceDate}
+        household={household}
+      />,
+    );
+
+  // Tuesdays: 2026-03-17 is ISO week 12, even, so Bio — the first visible calculated collection.
+  const tuesdays = () =>
+    householdCollectionsIn(
+      RULES,
+      { providerId: 'koblenz-servicebetrieb', serviceAreaId: 'koblenz-stadtmitte', weekday: 2 },
+      { from: '2026-03-01', to: '2026-03-31' },
+    );
+
+  it('features the calculated collection and never says there is none', () => {
+    renderWith(tuesdays());
+
+    expect(featured()).toHaveTextContent('17.03.2026');
+    expect(screen.queryByText('Keine Abholung in diesem Zeitraum')).toBeNull();
+    expect(screen.getByTestId('uncovered-notice')).toBeInTheDocument();
+  });
+
+  it('says there is none only when nothing is listed, and still names the unread days', () => {
+    renderWith(null);
+
+    expect(screen.getByText('Keine Abholung in diesem Zeitraum')).toBeInTheDocument();
+    expect(screen.getByTestId('uncovered-notice')).toBeInTheDocument();
   });
 });

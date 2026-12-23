@@ -1,13 +1,14 @@
 import { BrandMark, BrandName } from '@abfall-radar/ui';
 import { ArrowUp, MapPin } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { announcementMessage, failureMessage, supportIdentifier } from '@/src/app/copy';
+import type { ScheduleGateway } from '@/src/adapters/schedule-gateway';
+import { announcementMessage, failureMessage, stateCopy, supportIdentifier } from '@/src/app/copy';
 import { useFloatingControlClearance } from '@/src/app/floating-control';
 import { PageHeadingRow } from '@/src/app/page-heading';
 import { PAGE_INTRO } from '@/src/app/typography';
 import { AppearanceControl, LanguageControl } from '@/src/features/appearance/appearance-controls';
 import { HouseholdPanel } from '@/src/features/household/household-panel';
-import { ScheduleSurface } from '@/src/features/schedule/schedule-surface';
+import { ScheduleSurface, visibleHouseholdEvents } from '@/src/features/schedule/schedule-surface';
 import { SelectionSurface } from '@/src/features/selection/selection-surface';
 import type {
   AppController,
@@ -16,7 +17,10 @@ import type {
   Snapshot,
 } from '@/src/hooks/app-controller';
 import { resolveGateway, useAppController } from '@/src/hooks/use-app-controller';
-import { useHouseholdSchedule } from '@/src/hooks/use-household-schedule';
+import {
+  type UseHouseholdScheduleResult,
+  useHouseholdSchedule,
+} from '@/src/hooks/use-household-schedule';
 import { useLocale } from '@/src/i18n/context';
 import type { Messages } from '@/src/i18n/messages';
 import type { AppViewState, RecoveryFailure } from '@/src/schedule/view-state';
@@ -442,24 +446,17 @@ const Header = ({
 const Surface = ({
   view,
   controller,
+  household,
+  calculatedVisible,
 }: {
   readonly view: AppViewState;
   readonly controller: AppController;
+  readonly household: UseHouseholdScheduleResult;
+  /** How many calculated collections the schedule below is showing, which the copy has to agree with. */
+  readonly calculatedVisible: number;
 }) => {
   const { messages } = useLocale();
-  const copy = messages.states[view.kind];
-  /*
-   * The optional household bins, alongside the controller rather than inside it: they are an opt-in
-   * extra whose failure must leave the official schedule exactly as it is, so they have their own
-   * request and their own state. Resolved once, because the origin cannot change while mounted.
-   */
-  const gateway = useMemo(() => resolveGateway().gateway, []);
-  const accepted = view.kind === 'live' || view.kind === 'empty' ? view.schedule : null;
-  const household = useHouseholdSchedule({
-    selection: accepted?.selection ?? null,
-    range: accepted?.range ?? null,
-    gateway,
-  });
+  const copy = stateCopy(messages, view, calculatedVisible);
 
   if (view.kind === 'needs_selection') {
     return (
@@ -525,6 +522,7 @@ const Surface = ({
       {view.kind === 'live' || view.kind === 'empty' ? (
         <>
           <ScheduleSurface
+            loadMore={(to) => controller.loadMore(to)}
             /*
              * Withholding is the calculation's own job now, and it is done per edition: a year the
              * operator has moved on from produces no dates while the years beside it still do. Gating
@@ -683,11 +681,37 @@ const Footer = ({ view }: { readonly view: AppViewState }) => {
 export const AppShell = ({
   snapshot,
   controller,
+  householdGateway,
 }: {
   readonly snapshot: Snapshot;
   readonly controller: AppController;
+  /** Where the household rules are read. Only tests pass one; the page resolves its own. */
+  readonly householdGateway?: ScheduleGateway | null;
 }) => {
   const { messages } = useLocale();
+  const view = snapshot.view;
+  /*
+   * The optional household bins, alongside the controller rather than inside it: they are an opt-in
+   * extra whose failure must leave the official schedule exactly as it is, so they have their own
+   * request and their own state. Resolved once, because the origin cannot change while mounted.
+   *
+   * Held here, above both the page copy and the live region, because both have to describe what the
+   * schedule actually shows: a page listing a calculated bin must not announce that nothing is scheduled.
+   */
+  const gateway = useMemo(
+    () => (householdGateway === undefined ? resolveGateway().gateway : householdGateway),
+    [householdGateway],
+  );
+  const accepted = view.kind === 'live' || view.kind === 'empty' ? view.schedule : null;
+  const household = useHouseholdSchedule({
+    selection: accepted?.selection ?? null,
+    range: accepted?.range ?? null,
+    gateway,
+  });
+  const calculatedVisible =
+    accepted === null || household.state.status !== 'ready'
+      ? 0
+      : visibleHouseholdEvents(household.state.schedule, accepted).length;
 
   useFocusManagement(snapshot.focus);
 
@@ -702,11 +726,18 @@ export const AppShell = ({
         announced again rather than silently re-rendered.
       */}
       <p aria-live="polite" className="sr-only" data-testid="live-region">
-        <span key={snapshot.announcement.seq}>{announcementMessage(messages, snapshot.view)}</span>
+        <span key={snapshot.announcement.seq}>
+          {announcementMessage(messages, snapshot.view, calculatedVisible)}
+        </span>
       </p>
 
       <main className="mx-auto w-full max-w-[1120px] flex-1 px-4 pb-8 pt-4 sm:px-6">
-        <Surface controller={controller} view={snapshot.view} />
+        <Surface
+          calculatedVisible={calculatedVisible}
+          controller={controller}
+          household={household}
+          view={snapshot.view}
+        />
       </main>
 
       <Footer view={snapshot.view} />

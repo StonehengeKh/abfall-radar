@@ -6,6 +6,21 @@
  * from the running contract. No test in this package performs network access.
  */
 
+/**
+ * A coverage declaration for these waste types, with the modes the Koblenz source collects each in: hazardous waste
+ * and small electronics only at a mobile drop-off, every other type at the kerb.
+ */
+export const coverageOf = (wasteTypes: readonly string[]) => ({
+  wasteTypes: [...wasteTypes],
+  collectionModes: wasteTypes.map((wasteType) => ({
+    wasteType,
+    modes:
+      wasteType === 'hazardous' || wasteType === 'small_electronics'
+        ? ['mobile_drop_off']
+        : ['curbside'],
+  })),
+});
+
 export const PROVIDER_LIST_BODY = {
   data: [
     { id: 'demo', name: 'Demo provider', sourceKind: 'demo' },
@@ -84,16 +99,14 @@ export const COLLECTION_EVENTS_META = {
   validFrom: '2026-01-01',
   validTo: '2026-12-31',
   freshness: 'fresh',
-  coverage: {
-    wasteTypes: [
-      'paper',
-      'yellow_bag',
-      'green_waste',
-      'christmas_tree',
-      'hazardous',
-      'small_electronics',
-    ],
-  },
+  coverage: coverageOf([
+    'paper',
+    'yellow_bag',
+    'green_waste',
+    'christmas_tree',
+    'hazardous',
+    'small_electronics',
+  ]),
   /**
    * Wide enough to contain both example events above, and equal to the range the published OpenAPI example
    * declares. It previously read `2026-03-01`..`2026-03-31` while carrying an event dated `2026-08-14`, so the
@@ -101,6 +114,8 @@ export const COLLECTION_EVENTS_META = {
    * it returned.
    */
   range: { from: '2026-01-01', to: '2026-12-31' },
+  periods: [{ from: '2026-01-01', to: '2026-12-31', state: 'fresh' }],
+  editions: [{ id: 'calendar-2026', retrievedAt: '2026-07-29T08:14:02.000Z' }],
 } as const;
 
 export const COLLECTION_EVENTS_BODY = {

@@ -71,6 +71,9 @@ export const createScheduleGateway = (client: ApiClient): ScheduleGateway => ({
   listCities: (signal) => client.listCities({ signal }),
   listProviders: (signal) => client.listProviders({ signal }),
   listServiceAreas: (providerId, signal) => client.listServiceAreas(providerId, { signal }),
-  listCollectionEvents: (query, signal) => client.listCollectionEvents({ ...query, signal }),
+  // Partial, so a calendar edition that fails costs only its own days: the response says which days were
+  // read, and the schedule presents those and names the rest.
+  listCollectionEvents: (query, signal) =>
+    client.listCollectionEvents({ ...query, coverage: 'partial', signal }),
   getHouseholdRules: (providerId, signal) => client.getHouseholdRules(providerId, { signal }),
 });

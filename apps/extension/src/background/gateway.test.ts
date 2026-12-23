@@ -9,6 +9,7 @@ import {
 } from '@abfall-radar/api-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
+import { z } from 'zod';
 import {
   GatewayFailureSchema,
   ProvidersResponseSchema,
@@ -17,13 +18,14 @@ import {
   ServiceAreasResponseSchema,
   SettingsWriteResponseSchema,
 } from '@/src/messaging/contract';
-import { readCacheEntry, writeCacheEntry } from '@/src/storage/schedule-cache';
+import { toCacheKey } from '@/src/storage/schedule-cache';
 import { defaultSettings, type ServiceAreaSelection } from '@/src/storage/settings';
 import {
   invalidateSelectionIfMatches,
   readSettings,
   writeSettings,
 } from '@/src/storage/settings-repository';
+import { resetWorkerMemory } from '@/src/storage/worker-memory';
 import {
   AVAILABLE_CAPABILITY,
   CATALOGUE_WITH_DEMO,
@@ -36,6 +38,8 @@ import {
   schedule,
   UNAVAILABLE_CAPABILITY,
 } from '@/src/test/fixtures';
+import { answerOf, seedSchedule, storedSchedule } from '@/src/test/schedule-store';
+import { touchesStore } from '@/src/test/worker-world';
 import { createGateway } from './gateway';
 import type { GatewayLogger } from './logger';
 import { showReminder } from './reminder';
@@ -83,6 +87,8 @@ const collectionEventsResponse = ({
   freshness = 'fresh' as 'fresh' | 'stale',
   range = RANGE as { readonly from: string; readonly to: string },
   serviceAreaId = OFFICIAL_AREA_ID,
+  // The whole range read unless a test is about coverage periods.
+  periods = undefined as CollectionEventListResponse['meta']['periods'] | undefined,
   // Widened from the default rather than inferred, so a drop-off can be served too. Inference from a
   // curbside-only default narrowed this parameter to that one variant.
   events = [
@@ -108,8 +114,17 @@ const collectionEventsResponse = ({
     validFrom: '2026-01-01',
     validTo: '2026-12-31',
     freshness,
-    coverage: { wasteTypes: ['paper', 'hazardous'] },
+    coverage: {
+      wasteTypes: ['paper', 'hazardous'],
+      collectionModes: [
+        { wasteType: 'paper', modes: ['curbside'] },
+        { wasteType: 'hazardous', modes: ['mobile_drop_off'] },
+      ],
+    },
     range: { from: range.from, to: range.to },
+    periods: periods ?? [{ from: range.from, to: range.to, state: 'fresh' }],
+    // One calendar, retrieved when the response says: the per-calendar order then agrees with `retrievedAt`.
+    editions: [{ id: 'calendar-2026', retrievedAt }],
   },
 });
 
@@ -172,6 +187,26 @@ const gatewayWith = (options: StubOptions = {}, now: Date = NOW) => {
   const { logger, lines } = createRecordingLogger();
 
   return { gateway: createGateway({ client, logger, now: () => now }), calls, lines };
+};
+
+/**
+ * Whether the cache record on disk still holds the entry, read raw: every store reader applies this worker's memory and
+ * the markers, so it cannot prove what survived on disk.
+ */
+const survivesOnDisk = async (parts: Parameters<typeof toCacheKey>[0]): Promise<boolean> => {
+  const key = `schedule-cache:${toCacheKey(parts)}`;
+  const record = (await fakeBrowser.storage.local.get(key))[key];
+
+  // A history still on disk: the area's own record item, holding knowledge rather than a withdrawal.
+  return typeof record === 'object' && record !== null && 'knowledge' in record;
+};
+
+/**
+ * What a restarted worker loses: every module memory, not only the gateway's. Revision 2 stood in for a restart with a
+ * fresh gateway alone, which leaves the store's memory behind — memory a real restart does not keep.
+ */
+const restartWorkerMemory = (): void => {
+  resetWorkerMemory();
 };
 
 describe('the providers operation', () => {
@@ -239,17 +274,17 @@ describe('the collection-events operation', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    const entry = await readCacheEntry(
+    const entry = await storedSchedule(
       { origin: ORIGIN, providerId: OFFICIAL_PROVIDER_ID, serviceAreaId: OFFICIAL_AREA_ID },
       NOW,
     );
 
-    expect(entry?.schedule.servedRange).toEqual(RANGE);
+    expect({ from: entry?.days.at(0), to: entry?.days.at(-1) }).toEqual(RANGE);
     expect(entry?.storedAt).toBe(NOW.toISOString());
   });
 
   it('writes nothing when the refresh fails, preserving a still-usable entry', async () => {
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -265,13 +300,13 @@ describe('the collection-events operation', () => {
 
     expect(response.ok).toBe(false);
 
-    const entry = await readCacheEntry(
+    const entry = await storedSchedule(
       { origin: ORIGIN, providerId: OFFICIAL_PROVIDER_ID, serviceAreaId: OFFICIAL_AREA_ID },
       NOW,
     );
 
     expect(entry).toBeDefined();
-    expect(entry?.schedule.events).toHaveLength(2);
+    expect(entry?.events).toHaveLength(2);
   });
 });
 
@@ -670,7 +705,7 @@ describe('coalescing across the message boundary and the worker', () => {
      */
     const { gateway, calls } = gatewayWith();
 
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -700,7 +735,7 @@ describe('the local cache restore', () => {
     options: Parameters<typeof schedule>[0] = {},
     storedAt: Date = NOW,
   ): Promise<void> => {
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -806,7 +841,7 @@ describe('the local cache restore', () => {
   });
 
   it('answers null for an entry stored under another origin', async () => {
-    await writeCacheEntry({
+    await seedSchedule({
       origin: 'https://api.example.test',
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -864,14 +899,17 @@ describe('the local cache restore', () => {
       expect(response.data.schedule.events.map((event) => event.date)).toEqual(['2026-04-20']);
     }
 
-    const entry = await readCacheEntry(
+    const entry = await storedSchedule(
       { origin: ORIGIN, providerId: OFFICIAL_PROVIDER_ID, serviceAreaId: OFFICIAL_AREA_ID },
       readAt,
     );
 
     // The stored entry still holds everything, so a later request overlapping differently finds it all.
-    expect(entry?.schedule.events).toHaveLength(2);
-    expect(entry?.schedule.servedRange).toEqual({ from: '2026-03-01', to: '2026-04-30' });
+    expect(entry?.events).toHaveLength(2);
+    expect({ from: entry?.days.at(0), to: entry?.days.at(-1) }).toEqual({
+      from: '2026-03-01',
+      to: '2026-04-30',
+    });
   });
 
   it('reports the stored time, so a restored entry can be labelled with its own age', async () => {
@@ -901,7 +939,7 @@ describe('the local cache invalidation', () => {
   } as const;
 
   const seedCache = async (): Promise<void> => {
-    await writeCacheEntry({ ...KEY_PARTS, schedule: schedule(), now: NOW });
+    await seedSchedule({ ...KEY_PARTS, schedule: schedule(), now: NOW });
   };
 
   it('issues no request at all', async () => {
@@ -935,7 +973,7 @@ describe('the local cache invalidation', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -957,7 +995,7 @@ describe('the local cache invalidation', () => {
       vi.restoreAllMocks();
 
       // The entry is still on disk, and it is still not restorable.
-      expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+      expect(await survivesOnDisk(KEY_PARTS)).toBe(true);
       expect(restored).toEqual({ ok: true, data: null });
     });
 
@@ -975,12 +1013,14 @@ describe('the local cache invalidation', () => {
       await first.gateway.handle(INVALIDATE_REQUEST);
 
       vi.restoreAllMocks();
+      restartWorkerMemory();
 
       const rebuilt = gatewayWith();
 
       expect(await rebuilt.gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
-      // And it really is the tombstone doing it: the entry is present and otherwise valid.
-      expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+      // And it really is the tombstone doing it: the entry is still on disk, read raw (every reader of the store applies
+      // the marker).
+      expect(await survivesOnDisk(KEY_PARTS)).toBe(true);
     });
 
     it('leaves an unrelated area restorable', async () => {
@@ -988,7 +1028,7 @@ describe('the local cache invalidation', () => {
       const otherParts = { ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' };
 
       await seedCache();
-      await writeCacheEntry({
+      await seedSchedule({
         ...otherParts,
         schedule: schedule({ serviceAreaId: 'koblenz-oberwerth' }),
         now: NOW,
@@ -1077,8 +1117,9 @@ describe('the local cache invalidation', () => {
 
       vi.restoreAllMocks();
 
-      // Proof the entry really did survive, so the guard above is what refused it.
-      expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+      // Proof the entry really did survive on disk, so a guard is what refused it — the store's memory of the
+      // withdrawal in this worker.
+      expect(await survivesOnDisk(KEY_PARTS)).toBe(true);
     });
 
     it('returns no schedule even when the selection clear is refused too', async () => {
@@ -1144,7 +1185,7 @@ describe('the local cache invalidation', () => {
       const otherParts = { ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' };
 
       await seedCache();
-      await writeCacheEntry({
+      await seedSchedule({
         ...otherParts,
         schedule: schedule({ serviceAreaId: 'koblenz-oberwerth' }),
         now: NOW,
@@ -1246,8 +1287,8 @@ describe('the local cache invalidation', () => {
 
     it('is not lifted when the cache write is refused', async () => {
       /**
-       * The live answer is still delivered — it is a current validated response — but offline restoration stays
-       * blocked, because what is on disk was never replaced.
+       * Offline restoration stays blocked, because what is on disk was never replaced; and the caller is told the write
+       * was refused.
        */
       await seedCache();
 
@@ -1263,7 +1304,13 @@ describe('the local cache invalidation', () => {
 
       vi.restoreAllMocks();
 
-      expect(live.ok).toBe(true);
+      // Changed in revision 4 of Phase 3: reported as a refusal (`withheld`, the requested range unavailable) rather
+      // than delivered live. ADR 0008 I7 already said a refused write is a failure to the caller; revision 3 answered
+      // live anyway (closure review 3, finding B case 3).
+      expect(live).toMatchObject({
+        ok: false,
+        failure: { kind: 'withheld', periods: [{ ...RANGE, state: 'unavailable' }] },
+      });
       expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
     });
 
@@ -1319,7 +1366,7 @@ describe('the local cache invalidation', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -1327,23 +1374,39 @@ describe('the local cache invalidation', () => {
       });
     };
 
-    /** Fails only the tombstone key, so the replacement write still lands. */
+    /** Fails only the guard items — writes and removals alike — so the replacement write still lands. */
     const refuseTombstoneWrites = () => {
       const store = fakeBrowser.storage.local;
       const write = store.set.bind(store);
+      const remove = store.remove.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-tombstones' in items) {
+        if (touchesStore(items, 'schedule-tombstones')) {
           throw new Error('storage unavailable');
         }
 
         return write(items);
       });
+      vi.spyOn(store, 'remove').mockImplementation(async (keys: string | string[]) => {
+        if (
+          (Array.isArray(keys) ? keys : [keys]).some((key) =>
+            key.startsWith('schedule-tombstones:'),
+          )
+        ) {
+          throw new Error('storage unavailable');
+        }
+
+        return remove(keys);
+      });
     };
 
+    /** Every area's guard item, read raw (revision 6: one item per area rather than one map). */
     const tombstones = async (): Promise<Record<string, unknown>> =>
-      ((await fakeBrowser.storage.local.get('schedule-tombstones'))['schedule-tombstones'] ??
-        {}) as Record<string, unknown>;
+      Object.fromEntries(
+        Object.entries(await fakeBrowser.storage.local.get(null)).filter(([key]) =>
+          key.startsWith('schedule-tombstones:'),
+        ),
+      );
 
     it('keeps the tombstone durable when the replacement write is refused', async () => {
       /**
@@ -1364,8 +1427,13 @@ describe('the local cache invalidation', () => {
 
       vi.restoreAllMocks();
 
-      // Delivered, because it is a real current answer.
-      expect(live.ok).toBe(true);
+      // Changed in revision 4 of Phase 3: reported as a refusal (`withheld`, the requested range unavailable) rather
+      // than delivered live. ADR 0008 I7 already said a refused write is a failure to the caller; revision 3 answered
+      // live anyway (closure review 3, finding B case 3).
+      expect(live).toMatchObject({
+        ok: false,
+        failure: { kind: 'withheld', periods: [{ ...RANGE, state: 'unavailable' }] },
+      });
       // And the withdrawal is still recorded, durably.
       expect(Object.keys(await tombstones())).toHaveLength(1);
       expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
@@ -1376,7 +1444,14 @@ describe('the local cache invalidation', () => {
        * A fresh gateway stands in for the restart: the in-memory marker is gone with the old instance, so only the
        * durable tombstone can carry the withdrawal across. This is what the ordering exists to protect.
        */
-      await seedCache();
+      // The old entry carries a collection the replacement does not, so what a restart restores tells them apart.
+      await seedSchedule({
+        ...KEY_PARTS,
+        schedule: schedule({
+          events: [...schedule().events, curbsideEvent('2026-03-12', 'bio')],
+        }),
+        now: NOW,
+      });
 
       const first = gatewayWith();
 
@@ -1385,10 +1460,26 @@ describe('the local cache invalidation', () => {
       refuseCacheWrites();
       await first.gateway.handle(SCHEDULE_REQUEST);
       vi.restoreAllMocks();
+      restartWorkerMemory();
 
       const rebuilt = gatewayWith();
+      const restored = await rebuilt.gateway.handle(RESTORE_REQUEST);
 
-      expect(await rebuilt.gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
+      // Changed expectation (revision 6): the replacement whose record write was refused is in the guard, beside the
+      // withdrawal it follows, so the restart restores the replacement — the validated answer after the withdrawal —
+      // where revision 5 restored nothing. The old entry is never restored.
+      const dates = z
+        .object({
+          ok: z.literal(true),
+          data: z.object({
+            schedule: z.object({ events: z.array(z.object({ date: z.string() })) }),
+          }),
+        })
+        .parse(restored)
+        .data.schedule.events.map((event) => event.date);
+
+      expect(dates).toContain('2026-03-10');
+      expect(dates).not.toContain('2026-03-12');
     });
 
     it('writes the replacement before it removes the tombstone', async () => {
@@ -1403,14 +1494,26 @@ describe('the local cache invalidation', () => {
       const write = store.set.bind(store);
       const order: string[] = [];
 
+      const remove = store.remove.bind(store);
+
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
         for (const observed of ['schedule-cache', 'schedule-tombstones']) {
-          if (observed in items) {
+          if (touchesStore(items, observed)) {
             order.push(observed);
           }
         }
 
         return write(items);
+      });
+      // Revision 6 clears a guard that says nothing any more by removing its item, so removals count as writes here.
+      vi.spyOn(store, 'remove').mockImplementation(async (keys: string | string[]) => {
+        for (const key of Array.isArray(keys) ? keys : [keys]) {
+          if (key.startsWith('schedule-tombstones:')) {
+            order.push('schedule-tombstones');
+          }
+        }
+
+        return remove(keys);
       });
 
       await gateway.handle(SCHEDULE_REQUEST);
@@ -1420,10 +1523,11 @@ describe('the local cache invalidation', () => {
       expect(order.indexOf('schedule-tombstones')).toBeGreaterThan(order.indexOf('schedule-cache'));
     });
 
-    it('keeps offline restoration blocked when the tombstone cannot be removed', async () => {
+    it('restores the durable replacement when the tombstone cannot be removed, before and after a restart', async () => {
       /**
-       * The replacement is durable and the live answer is delivered, but the withdrawal was never lifted — so no
-       * cached response may be exposed until a later attempt manages the removal.
+       * Revision 5: the replacement is written under the withdrawal's own generation, so a marker left behind because its
+       * removal was refused says nothing about it — the entry is newer history, not the one withdrawn. Released builds
+       * could not tell the two apart and kept every restore blocked until a removal succeeded.
        */
       await seedCache();
 
@@ -1438,7 +1542,35 @@ describe('the local cache invalidation', () => {
       vi.restoreAllMocks();
 
       expect(live.ok).toBe(true);
-      expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
+      expect(await tombstones()).not.toEqual({});
+
+      const restored = await gateway.handle(RESTORE_REQUEST);
+
+      // Asserted exactly (closure review of revision 5, minor finding): `ok === true && data` also passed for `false`.
+      const eventsOf = (response: unknown) =>
+        z
+          .object({
+            ok: z.literal(true),
+            data: z.object({ schedule: z.object({ events: z.array(z.unknown()).min(1) }) }),
+          })
+          .parse(response).data.schedule.events;
+      const delivered = z
+        .object({
+          ok: z.literal(true),
+          data: z.object({
+            kind: z.literal('live'),
+            schedule: z.object({ events: z.array(z.unknown()) }),
+          }),
+        })
+        .parse(live).data.schedule.events;
+
+      expect(eventsOf(restored)).toEqual(delivered);
+
+      restartWorkerMemory();
+
+      const rebuilt = await gatewayWith().gateway.handle(RESTORE_REQUEST);
+
+      expect(eventsOf(rebuilt)).toEqual(delivered);
     });
 
     it('clears both markers only once the replacement and the removal have both succeeded', async () => {
@@ -1475,14 +1607,21 @@ describe('the local cache invalidation', () => {
       vi.restoreAllMocks();
     });
 
+    /** Every area's guard item, read raw (revision 6: one item per area rather than one map). */
     const tombstones = async (): Promise<Record<string, unknown>> =>
-      ((await fakeBrowser.storage.local.get('schedule-tombstones'))['schedule-tombstones'] ??
-        {}) as Record<string, unknown>;
+      Object.fromEntries(
+        Object.entries(await fakeBrowser.storage.local.get(null)).filter(([key]) =>
+          key.startsWith('schedule-tombstones:'),
+        ),
+      );
 
-    const tokenOf = async (): Promise<number> => {
-      const record = (await tombstones())[`${ORIGIN}|${OFFICIAL_PROVIDER_ID}|${OFFICIAL_AREA_ID}`];
+    /** The withdrawal identity the area's guard records (revision 6: an identity, not a numeric token). */
+    const withdrawalOf = async (): Promise<string | undefined> => {
+      const guard = (await tombstones())[
+        `schedule-tombstones:${ORIGIN}|${OFFICIAL_PROVIDER_ID}|${OFFICIAL_AREA_ID}`
+      ];
 
-      return (record as { token?: number } | undefined)?.token ?? 0;
+      return (guard as { withdrawal?: { id?: string } } | undefined)?.withdrawal?.id;
     };
 
     /**
@@ -1505,13 +1644,24 @@ describe('the local cache invalidation', () => {
         started = resolve;
       });
 
+      const remove = store.remove.bind(store);
+
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if (heldKey in items) {
+        if (touchesStore(items, heldKey)) {
           started?.();
           await held;
         }
 
         return write(items);
+      });
+      // A guard that says nothing any more is removed rather than written (revision 6): held the same way.
+      vi.spyOn(store, 'remove').mockImplementation(async (keys: string | string[]) => {
+        if ((Array.isArray(keys) ? keys : [keys]).some((key) => key.startsWith(`${heldKey}:`))) {
+          started?.();
+          await held;
+        }
+
+        return remove(keys);
       });
 
       return { hasStarted, release: () => release?.() };
@@ -1525,7 +1675,7 @@ describe('the local cache invalidation', () => {
 
       await harness.gateway.handle(INVALIDATE_REQUEST);
 
-      const observed = await tokenOf();
+      const observed = await withdrawalOf();
       const { hasStarted, release } = holdWritesTo(heldKey);
       const replacement = harness.gateway.handle(SCHEDULE_REQUEST);
 
@@ -1564,7 +1714,10 @@ describe('the local cache invalidation', () => {
       vi.restoreAllMocks();
 
       // A withdrawal is still on disk, and it is not the one the replacement was authorized to forget.
-      expect(await tokenOf()).toBeGreaterThan(observed);
+      const recorded = await withdrawalOf();
+
+      expect(recorded).toBeDefined();
+      expect(recorded).not.toBe(observed);
       expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
     });
 
@@ -1621,6 +1774,7 @@ describe('the local cache invalidation', () => {
       await replacement;
       await racing;
       vi.restoreAllMocks();
+      restartWorkerMemory();
 
       const rebuilt = gatewayWith();
 
@@ -1648,7 +1802,7 @@ describe('the local cache invalidation', () => {
     it('leaves an unrelated key usable throughout', async () => {
       const otherParts = { ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' };
 
-      await writeCacheEntry({
+      await seedSchedule({
         ...otherParts,
         schedule: schedule({ serviceAreaId: 'koblenz-oberwerth' }),
         now: NOW,
@@ -1675,7 +1829,7 @@ describe('the local cache invalidation', () => {
   /**
    * A retained entry is not an authoritative one.
    *
-   * `writeCacheEntry` keeps whichever entry has the later `retrievedAt`. That decides which is **newer** and says
+   * The store lets the later retrieval supersede the earlier one. That decides which is **newer** and says
    * nothing about whether it may be used — and an entry that outlived a failed eviction has exactly the timestamp
    * that makes it look authoritative.
    */
@@ -1688,11 +1842,11 @@ describe('the local cache invalidation', () => {
      * An entry retrieved *later* than the response the gateway will fetch, withdrawn but surviving.
      *
      * Storage is refused **only for the invalidation**, then restored. That is what makes the later fetch reach the
-     * `kept_newer` branch at all: with writes still failing, `writeCacheEntry` throws and the retained entry is
-     * never considered — so the guard under test would go unexercised and the test would pass on nothing.
+     * branch where the stored entry supersedes it at all: with writes still failing the answer is withheld and the
+     * retained entry never considered — so the guard under test would go unexercised and the test would pass on nothing.
      */
     const withSurvivingNewerEntry = async () => {
-      await writeCacheEntry({
+      await seedSchedule({
         ...KEY_PARTS,
         schedule: schedule({
           retrievedAt: '2026-03-01T23:00:00.000Z',
@@ -1709,7 +1863,7 @@ describe('the local cache invalidation', () => {
       const refused = vi
         .spyOn(store, 'set')
         .mockImplementation(async (items: Record<string, unknown>) => {
-          if ('schedule-cache' in items) {
+          if (touchesStore(items, 'schedule-cache')) {
             throw new Error('storage unavailable');
           }
 
@@ -1723,9 +1877,16 @@ describe('the local cache invalidation', () => {
       refused.mockRestore();
       removal.mockRestore();
 
-      expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+      expect(await survivesOnDisk(KEY_PARTS)).toBe(true);
 
-      return harness;
+      /*
+       * Changed in revision 3: in the worker that withdrew it, the store withholds the refused eviction, so the entry no
+       * longer outranks anything there. It survives as a competitor only across a restart, which is where the durable
+       * tombstone is all that withholds it — so the restart is simulated, every module memory included.
+       */
+      restartWorkerMemory();
+
+      return gatewayWith();
     };
 
     it('returns the live answer rather than the surviving entry', async () => {
@@ -1737,12 +1898,26 @@ describe('the local cache invalidation', () => {
       expect(response.ok === true && response.data).toMatchObject({ kind: 'live' });
     });
 
-    it('does not lift either marker', async () => {
+    it('lifts the withdrawal only through the answer requested after it, never presenting the surviving entry', async () => {
+      /*
+       * Changed in revision 4 of Phase 3 (ADR 0008, I7 re-specified). Revision 3 returned that answer live without
+       * storing it and kept the area withheld until some answer newer than the withdrawn entry arrived — which, with a
+       * withdrawn entry stamped later than anything the server still serves, could be never. A withdrawn key now has no
+       * competitor: the answer requested after the withdrawal is decided on its own, stored, and lifts the marker once
+       * storage accepted it. What still must hold is that the surviving entry is never what is presented.
+       */
       const { gateway } = await withSurvivingNewerEntry();
 
       await gateway.handle(SCHEDULE_REQUEST);
 
-      expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
+      const restored = await gateway.handle(RESTORE_REQUEST);
+
+      expect(restored.ok).toBe(true);
+      expect(
+        restored.ok === true && restored.data !== null && 'schedule' in restored.data
+          ? restored.data.schedule.provenance.retrievedAt
+          : undefined,
+      ).toBe('2026-03-01T08:14:02.000Z');
     });
 
     it('cannot reach a reminder through the retained entry', async () => {
@@ -1756,7 +1931,7 @@ describe('the local cache invalidation', () => {
         selection: { providerId: OFFICIAL_PROVIDER_ID, serviceAreaId: OFFICIAL_AREA_ID },
         visibleWasteTypes: ['paper'],
       });
-      await writeCacheEntry({
+      await seedSchedule({
         ...KEY_PARTS,
         schedule: schedule({
           retrievedAt: '2026-03-01T23:00:00.000Z',
@@ -1776,7 +1951,7 @@ describe('the local cache invalidation', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -1799,7 +1974,7 @@ describe('the local cache invalidation', () => {
        * The counterweight, and the behaviour this must not disturb: with no withdrawal in play, a stored entry newer
        * than the response is presented as the cache it is, bounded by the range that was requested.
        */
-      await writeCacheEntry({
+      await seedSchedule({
         ...KEY_PARTS,
         schedule: schedule({
           retrievedAt: '2026-03-01T23:00:00.000Z',
@@ -1901,8 +2076,7 @@ describe('the local cache invalidation', () => {
     it('withholds the cache when the withdrawal cannot be lifted', async () => {
       /**
        * Fails closed. An entry filed under a surviving tombstone is one no restore may return, so the write is
-       * skipped rather than stored unusably — and the live response is still delivered, because it is a real
-       * answer.
+       * skipped rather than stored unusably, and the caller is told so.
        */
       await seedCache();
 
@@ -1918,8 +2092,13 @@ describe('the local cache invalidation', () => {
 
       vi.restoreAllMocks();
 
-      // Delivered.
-      expect(live.ok).toBe(true);
+      // Changed in revision 4 of Phase 3: reported as a refusal (`withheld`, the requested range unavailable) rather
+      // than delivered live. ADR 0008 I7 already said a refused write is a failure to the caller; revision 3 answered
+      // live anyway (closure review 3, finding B case 3).
+      expect(live).toMatchObject({
+        ok: false,
+        failure: { kind: 'withheld', periods: [{ ...RANGE, state: 'unavailable' }] },
+      });
       // And still withheld from restoration, because the withdrawal was never lifted.
       expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
     });
@@ -1940,7 +2119,7 @@ describe('the local cache invalidation', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -2041,14 +2220,14 @@ describe('the local cache invalidation', () => {
   it('removes the stored entry for the configured origin, provider, and area', async () => {
     await seedCache();
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeDefined();
 
     const { gateway } = gatewayWith();
     const response = await gateway.handle(INVALIDATE_REQUEST);
 
     expect(response).toEqual({ ok: true, data: null });
     // The actual stored entry is gone, not merely hidden from a restore.
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('makes a subsequent restore for that key answer null', async () => {
@@ -2063,7 +2242,7 @@ describe('the local cache invalidation', () => {
 
   it('leaves another area of the same provider untouched', async () => {
     await seedCache();
-    await writeCacheEntry({
+    await seedSchedule({
       ...KEY_PARTS,
       serviceAreaId: 'koblenz-oberwerth',
       // That area's own events, so the sibling entry is genuinely usable rather than self-contradictory.
@@ -2076,7 +2255,7 @@ describe('the local cache invalidation', () => {
     await gateway.handle(INVALIDATE_REQUEST);
 
     expect(
-      await readCacheEntry({ ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' }, NOW),
+      await storedSchedule({ ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' }, NOW),
     ).toBeDefined();
   });
 
@@ -2096,7 +2275,7 @@ describe('the local cache invalidation', () => {
       serviceAreaId: OFFICIAL_AREA_ID,
     });
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('logs nothing on a successful invalidation', async () => {
@@ -2179,7 +2358,7 @@ describe('an upstream-stale live response', () => {
   it('presents the newer stored schedule rather than the older response', async () => {
     // The regression: the response the API happened to return was presented as authoritative even when the
     // cache already held something newer, relabelling older data as the current answer.
-    await writeCacheEntry({
+    await seedSchedule({
       ...KEY_PARTS,
       schedule: schedule({ retrievedAt: '2026-03-05T08:00:00.000Z' }),
       now: NOW,
@@ -2212,7 +2391,7 @@ describe('an upstream-stale live response', () => {
   });
 
   it('keeps the stored entry and its labelling truthful', async () => {
-    await writeCacheEntry({
+    await seedSchedule({
       ...KEY_PARTS,
       schedule: schedule({ retrievedAt: '2026-03-05T08:00:00.000Z', freshness: 'fresh' }),
       now: NOW,
@@ -2234,13 +2413,13 @@ describe('an upstream-stale live response', () => {
         ? response.data.restored.schedule.provenance.freshness
         : undefined,
     ).toBe('fresh');
-    expect((await readCacheEntry(KEY_PARTS, NOW))?.schedule.provenance.retrievedAt).toBe(
+    expect((await storedSchedule(KEY_PARTS, NOW))?.provenance.retrievedAt).toBe(
       '2026-03-05T08:00:00.000Z',
     );
   });
 
   it('still presents and stores a response that is not older', async () => {
-    await writeCacheEntry({
+    await seedSchedule({
       ...KEY_PARTS,
       schedule: schedule({ retrievedAt: '2026-02-28T08:00:00.000Z' }),
       now: NOW,
@@ -2260,7 +2439,7 @@ describe('an upstream-stale live response', () => {
         ? response.data.schedule.provenance.retrievedAt
         : undefined,
     ).toBe('2026-03-05T08:00:00.000Z');
-    expect((await readCacheEntry(KEY_PARTS, NOW))?.schedule.provenance.retrievedAt).toBe(
+    expect((await storedSchedule(KEY_PARTS, NOW))?.provenance.retrievedAt).toBe(
       '2026-03-05T08:00:00.000Z',
     );
   });
@@ -2290,7 +2469,7 @@ describe('a late response after an invalidation', () => {
       releaseEvents = resolve;
     });
 
-    await writeCacheEntry({ ...KEY_PARTS, schedule: schedule(), now: NOW });
+    await seedSchedule({ ...KEY_PARTS, schedule: schedule(), now: NOW });
 
     const client: ApiClient = {
       origin: ORIGIN,
@@ -2318,12 +2497,12 @@ describe('a late response after an invalidation', () => {
 
     await gateway.handle(INVALIDATE_REQUEST);
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
 
     releaseEvents?.();
     await inFlight;
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('still answers the caller that made the late request', async () => {
@@ -2344,7 +2523,7 @@ describe('a late response after an invalidation', () => {
     await gateway.handle(SCHEDULE_REQUEST);
 
     // The generation was captured after the bump, so this one is current and writes.
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeDefined();
   });
 
   it('keeps another area cachable after one key is invalidated', async () => {
@@ -2354,7 +2533,7 @@ describe('a late response after an invalidation', () => {
     await gateway.handle({ ...SCHEDULE_REQUEST, serviceAreaId: 'koblenz-oberwerth' });
 
     expect(
-      await readCacheEntry({ ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' }, NOW),
+      await storedSchedule({ ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' }, NOW),
     ).toBeDefined();
   });
 
@@ -2429,12 +2608,12 @@ describe('a schema-valid response that answers a different request', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('leaves an existing genuine entry untouched rather than displacing it', async () => {
     // A failed refresh preserves every still-usable entry. A mismatched response is a failed refresh.
-    await writeCacheEntry({
+    await seedSchedule({
       ...KEY_PARTS,
       schedule: schedule({ retrievedAt: '2026-03-01T08:00:00.000Z' }),
       now: NOW,
@@ -2444,12 +2623,10 @@ describe('a schema-valid response that answers a different request', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    const entry = await readCacheEntry(KEY_PARTS, NOW);
+    const entry = await storedSchedule(KEY_PARTS, NOW);
 
-    expect(entry?.schedule.provenance.retrievedAt).toBe('2026-03-01T08:00:00.000Z');
-    expect(entry?.schedule.events.every((event) => event.serviceAreaId === OFFICIAL_AREA_ID)).toBe(
-      true,
-    );
+    expect(entry?.provenance.retrievedAt).toBe('2026-03-01T08:00:00.000Z');
+    expect(entry?.events.every((event) => event.serviceAreaId === OFFICIAL_AREA_ID)).toBe(true);
   });
 
   it('cannot reach a reminder, because the restore finds nothing it created', async () => {
@@ -2475,7 +2652,7 @@ describe('a schema-valid response that answers a different request', () => {
     const response = await gateway.handle(SCHEDULE_REQUEST);
 
     expect(response.ok).toBe(true);
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeDefined();
   });
 });
 
@@ -2929,7 +3106,7 @@ describe('a collection response superseded by an invalidation', () => {
     release();
     await inFlight;
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('returns no schedule payload to a worker-internal caller either', async () => {
@@ -2969,7 +3146,7 @@ describe('a collection response superseded by an invalidation', () => {
   it('delivers no retained-newer cache either, when the invalidation lands during the cache work', async () => {
     // A stored entry newer than the response makes the gateway answer with that entry restored. The invalidation
     // lands while that storage work is in flight, so the retained entry must not escape either.
-    await writeCacheEntry({
+    await seedSchedule({
       ...KEY_PARTS,
       schedule: schedule({ retrievedAt: '2026-03-05T08:00:00.000Z' }),
       now: NOW,
@@ -3039,7 +3216,7 @@ describe('a collection response superseded by an invalidation', () => {
 
     expect(response.ok).toBe(true);
     expect(
-      await readCacheEntry({ ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' }, NOW),
+      await storedSchedule({ ...KEY_PARTS, serviceAreaId: 'koblenz-oberwerth' }, NOW),
     ).toBeDefined();
   });
 
@@ -3074,7 +3251,7 @@ describe('a collection response superseded by an invalidation', () => {
 
     expect((await doomed).ok).toBe(false);
     expect((await fresh).ok).toBe(true);
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeDefined();
   });
 
   it('survives the withdrawal sequence the popup performs, in that order', async () => {
@@ -3119,7 +3296,7 @@ describe('a collection response superseded by an invalidation', () => {
       operation: 'listCollectionEvents',
     });
     // It rewrote nothing.
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
     // The selection was cleared, by the worker, against the expectation it was given.
     expect(cleared.ok === true && cleared.data).toMatchObject({ outcome: 'invalidated' });
     expect((await readSettings()).selection).toBeNull();
@@ -3210,7 +3387,16 @@ describe('a response whose events contradict its declared coverage', () => {
 
   const gatewayDeclaring = (wasteTypes: string[]) => {
     const response = collectionEventsResponse({ events: [curbsideEvent('2026-03-10')] });
-    const body = { ...response, meta: { ...response.meta, coverage: { wasteTypes } } };
+    const body = {
+      ...response,
+      meta: {
+        ...response.meta,
+        coverage: {
+          wasteTypes,
+          collectionModes: wasteTypes.map((wasteType) => ({ wasteType, modes: ['curbside'] })),
+        },
+      },
+    };
 
     const client = createApiClient({
       baseUrl: ORIGIN,
@@ -3239,7 +3425,7 @@ describe('a response whose events contradict its declared coverage', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('cannot reach a reminder, because there is nothing to fetch or restore', async () => {
@@ -3265,7 +3451,7 @@ describe('a response whose events contradict its declared coverage', () => {
     const response = await gateway.handle(SCHEDULE_REQUEST);
 
     expect(response.ok).toBe(true);
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeDefined();
   });
 });
 
@@ -3318,7 +3504,7 @@ describe('a response carrying a non-canonical drop-off location', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('returns nothing a caller could read the untrimmed name from', async () => {
@@ -3332,7 +3518,7 @@ describe('a response carrying a non-canonical drop-off location', () => {
     const response = await gateway.handle(SCHEDULE_REQUEST);
 
     expect(response.ok).toBe(true);
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeDefined();
   });
 });
 
@@ -3390,7 +3576,7 @@ describe('a schema-valid response that is not official municipal data', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('writes no cache entry for a demo event', async () => {
@@ -3398,7 +3584,7 @@ describe('a schema-valid response that is not official municipal data', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('writes no cache entry for a user-entered event', async () => {
@@ -3406,14 +3592,14 @@ describe('a schema-valid response that is not official municipal data', () => {
 
     await gateway.handle(SCHEDULE_REQUEST);
 
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeUndefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeUndefined();
   });
 
   it('still caches a genuinely official response, so the guard is not refusing everything', async () => {
     const gateway = gatewayOverHttp(bodyWith());
 
     expect((await gateway.handle(SCHEDULE_REQUEST)).ok).toBe(true);
-    expect(await readCacheEntry(KEY_PARTS, NOW)).toBeDefined();
+    expect(await storedSchedule(KEY_PARTS, NOW)).toBeDefined();
   });
 
   it('cannot trigger a reminder from a persisted non-official entry', async () => {
@@ -3900,5 +4086,148 @@ describe('a settings command whose storage refuses', () => {
     });
 
     expect(recovered.ok === true && recovered.data).toMatchObject({ outcome: 'persisted' });
+  });
+});
+
+/**
+ * A schedule response that read only part of what was asked.
+ *
+ * The gateway asks for partial coverage so that one failed calendar costs only its own days. What it hands on
+ * and stores is the first run of read days, so every consumer downstream — the cache intersection, the
+ * countdown, "no collection scheduled", the reminder — keeps working on one window that is complete.
+ */
+describe('a schedule read in part', () => {
+  const MARCH_READ = [
+    { from: '2026-03-01', to: '2026-03-31', state: 'fresh' as const },
+    { from: '2026-04-01', to: '2026-05-30', state: 'unavailable' as const },
+  ];
+
+  const partial = () =>
+    gatewayWith({
+      collectionEvents: () =>
+        ok(
+          collectionEventsResponse({
+            periods: MARCH_READ,
+            events: [curbsideEvent('2026-03-10', 'paper', OFFICIAL_AREA_ID)],
+          }),
+        ),
+    });
+
+  it('presents only the days that were read, and names the rest', async () => {
+    const { gateway } = partial();
+    const parsed = ScheduleResponseSchema.parse(await gateway.handle(SCHEDULE_REQUEST));
+
+    expect(parsed).toMatchObject({
+      ok: true,
+      data: {
+        kind: 'live',
+        schedule: {
+          servedRange: { from: '2026-03-01', to: '2026-03-31' },
+          uncovered: [{ from: '2026-04-01', to: '2026-05-30', state: 'unavailable' }],
+        },
+      },
+    });
+  });
+
+  it('stores that window, so the cache later restores it as partial coverage of the request', async () => {
+    const { gateway } = partial();
+
+    await gateway.handle(SCHEDULE_REQUEST);
+
+    const restored = await gateway.restoreCachedSchedule({
+      providerId: OFFICIAL_PROVIDER_ID,
+      serviceAreaId: OFFICIAL_AREA_ID,
+    });
+
+    expect(restored).toMatchObject({
+      coverage: 'partial',
+      displayRange: { from: '2026-03-01', to: '2026-03-31' },
+    });
+  });
+
+  it('leaves out an event on a day the response marks as not read', async () => {
+    const { gateway } = gatewayWith({
+      collectionEvents: () =>
+        ok(
+          collectionEventsResponse({
+            periods: MARCH_READ,
+            events: [curbsideEvent('2026-03-10'), curbsideEvent('2026-04-14')],
+          }),
+        ),
+    });
+    const parsed = ScheduleResponseSchema.parse(await gateway.handle(SCHEDULE_REQUEST));
+
+    expect(
+      parsed.ok && parsed.data.kind === 'live' && parsed.data.schedule.events.map((e) => e.date),
+    ).toEqual(['2026-03-10']);
+  });
+
+  it('asks the API for partial coverage', async () => {
+    const queries: unknown[] = [];
+    const { client } = createStubClient();
+    const recording: ApiClient = {
+      ...client,
+      listCollectionEvents: async (query) => {
+        queries.push(query.coverage);
+
+        return client.listCollectionEvents(query);
+      },
+    };
+
+    await createGateway({
+      client: recording,
+      logger: createRecordingLogger().logger,
+      now: () => NOW,
+    }).handle(SCHEDULE_REQUEST);
+
+    expect(queries).toEqual(['partial']);
+  });
+});
+
+/**
+ * The reminder's restore (revision 4 of Phase 3): one day, the day after the source-local today, rather than the whole
+ * window. A dispute or a gap elsewhere in the window must not hide that day (finding E), and the day is derived in the
+ * source's zone, never the host's (finding F).
+ */
+describe('restoring one day', () => {
+  const PARTS = { providerId: OFFICIAL_PROVIDER_ID, serviceAreaId: OFFICIAL_AREA_ID };
+  const KEY = { origin: ORIGIN, ...PARTS };
+
+  it('restores the source-local tomorrow, even when a day before it is unreadable', async () => {
+    await seedSchedule({
+      ...KEY,
+      answer: {
+        ...answerOf(
+          schedule({
+            events: [curbsideEvent('2026-03-10'), curbsideEvent('2026-03-11', 'yellow_bag')],
+          }),
+        ),
+        periods: [
+          { from: '2026-03-01', to: '2026-03-09', state: 'fresh' },
+          { from: '2026-03-10', to: '2026-03-10', state: 'invalid' },
+          { from: '2026-03-11', to: '2026-05-30', state: 'fresh' },
+        ],
+        events: [curbsideEvent('2026-03-11', 'yellow_bag')],
+      },
+      now: NOW,
+    });
+
+    const { gateway } = gatewayWith();
+    // 23:30 UTC on 9 March is already 10 March in Berlin: tomorrow there is the 11th.
+    const restored = await gateway.restoreCachedSchedule(PARTS, undefined, {
+      daysAhead: 1,
+      at: new Date('2026-03-09T23:30:00.000Z'),
+    });
+
+    expect(restored?.schedule.events).toEqual([curbsideEvent('2026-03-11', 'yellow_bag')]);
+    expect(restored?.schedule.servedRange).toEqual({ from: '2026-03-11', to: '2026-03-11' });
+
+    // The unreadable day itself restores nothing, rather than an empty day that would read as "no collection".
+    expect(
+      await gateway.restoreCachedSchedule(PARTS, undefined, {
+        daysAhead: 1,
+        at: new Date('2026-03-09T12:00:00.000Z'),
+      }),
+    ).toBeNull();
   });
 });

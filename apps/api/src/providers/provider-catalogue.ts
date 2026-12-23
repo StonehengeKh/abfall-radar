@@ -1,4 +1,5 @@
 import {
+  declaredValidity,
   demoScheduleProvider,
   type OfficialScheduleProvider,
   type ScheduleProvider,
@@ -113,15 +114,14 @@ export const toCollectionEventsCapability = (
     return { availability: 'unavailable' };
   }
 
-  const manifest = entry.provider.findManifest(serviceAreaId);
+  const area = entry.provider.findServiceArea(serviceAreaId);
 
-  return manifest === undefined
+  // The envelope of every edition the area publishes, so a client derives a range that reaches into a
+  // newly published year without choosing one. A gap between editions is not hidden by this: a strict
+  // request across one is refused, and a partial one reports it as an unpublished period.
+  return area === undefined
     ? { availability: 'unavailable' }
-    : {
-        availability: 'available',
-        timeZone: manifest.timeZone,
-        validity: { from: manifest.validFrom, to: manifest.validTo },
-      };
+    : { availability: 'available', timeZone: area.timeZone, validity: declaredValidity(area) };
 };
 
 /**

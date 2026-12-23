@@ -7,6 +7,10 @@
   [ADR 0003](0003-official-schedule-ingestion.md) (official ingestion),
   [ADR 0002](0002-shared-http-api.md) (the API contract)
 
+For the current Phase 3 rules, see [Phase 3 revision 8](#phase-3-revision-8).
+Earlier revision descriptions record the decisions at the time. The revision 8 rules
+supersede their client ordering, recovery, visibility and request-size assumptions.
+
 ## Context
 
 ADR 0007 treated a municipality's published rules as **one** document set: one parity sentence, one
@@ -680,6 +684,712 @@ review — it must **never** advance that date because a page was downloaded. Do
 
 Where several editions underlie a range, the **earliest** review date is reported. A newer edition's
 reading was made for that edition and says nothing about an older one.
+
+### Official calendars are concurrent editions of one area (Phase 3)
+
+Each published calendar file is one **edition** of one service area: its own manifest (`editionId`,
+exact URL, declared coverage), retrieved, parsed, normalized and cached on its own. A service area is
+`ServiceAreaSource { providerId, serviceAreaId, locality, areaName, timeZone, editions[] }`. Identity
+(municipality, provider, area), edition identity, declared coverage, collection dates, freshness, and
+what is retained versus what may be shown are separate values; no area is duplicated per year and there
+is no active-year switch. Koblenz declares `calendar-2026` and `calendar-2027`, each covering its
+calendar year, for all 34 areas.
+
+**Reading.** A request reads every edition that could speak about a day in its range — its declared
+coverage widened by a 31-day spillover margin, the furthest a file may publish outside its own period —
+and no other, concurrently with at most four in flight, inside the existing per-retrieval deadline. A
+request for June reads one file; one for late December reads both. A failed edition does not throw; it
+is reported as an outcome. Beyond these, the editions that decide an entry touching the range are read
+too (below), so a day is answered the same way whatever range contains it.
+
+**Authority, evidence and eligibility are three different things** (revision 2 of Phase 3, after the
+independent closure review found that each layer decided authority from whatever it happened to hold:
+a file's array order, a retained snapshot, an omission timer, the last response to arrive, a decision
+taken before an await). One model now runs from the source to the notification:
+
+| Concern | Decided by | Never decided by |
+| --- | --- | --- |
+| Which statement of an entry is current (authority) | the area's accepted ledger, ordered by revision | file order, edition order, completion order, preferring the active one |
+| Whether a publication still says it (evidence) | each edition's current retrieval, read in one synchronous view | a timer, the requested range |
+| How fresh that evidence is | the retrieval of every edition that decides the day | the oldest retrieval of the response alone |
+| Whether a collection is shown | settled + confirmed + still stated + not contradicted + usable day | the response the client happened to receive last |
+| Whether a reminder is sent | the cache as it stands inside one hold, settings re-read there | a decision prepared before awaiting anything |
+
+**The accepted ledger** (`source-ledger.ts`, per service area, municipality-independent). For each
+upstream entry (`UID`) across every edition of the area the process keeps its **leading statements**:
+the accepted statements no other accepted statement provably follows. A statement follows another only
+when it has a higher `SEQUENCE`, or an equal one with a later `LAST-MODIFIED` on both sides
+(`precedes`). The entry is **settled** when every leading statement says the same thing; leading
+statements that say different things with no order between them are a **dispute** (revision 3: two
+agreeing statements at incomparable revisions stay two witnesses, so a later statement must follow
+both). Each leading statement records which editions have
+published it. Per edition, the ledger also keeps the furthest revision each `UID` reached in that
+edition's own files.
+
+- *Admission* (`admitRetrieval`) happens once per successful retrieval, inside the cache's refresh and
+  in the same synchronous step that stores the retrieval, so no reader observes one without the other.
+  A statement that precedes a leading one is history and changes nothing; one that follows replaces
+  everything it follows; one at the same revision with the same content is merged (the edition is
+  added to its publishers); any other unordered one — different, or agreeing at an incomparable
+  revision — is added as another witness (revision 3, finding 2). Leading statements are the maximal elements of everything
+  accepted, so the result does not depend on the order retrievals arrive in (tested over all 24 orders
+  of four retrievals).
+- *Regression.* A file stating an entry below a revision **the same edition** already published is
+  refused as a whole (`revision-regressed`): a replayed or rolled-back copy. Its previous retrieval keeps
+  serving under the ordinary stale limit; past it the edition's days are `invalid`. A neighbouring
+  edition publishing an older statement is not a regression, only history.
+- *Cardinality.* `UID` must appear exactly once per entry; `STATUS`, `SEQUENCE`, `LAST-MODIFIED`,
+  `SUMMARY` and `LOCATION` at most once; `STATUS` is `CONFIRMED` or `CANCELLED`; `LAST-MODIFIED` is an
+  explicit UTC instant. All are read from the entry's own text — the parser library keeps one of two
+  repeated values and drops the other, which is how a file stating both `CONFIRMED` and `CANCELLED`
+  had been read as whichever it kept. Anything else refuses the edition (`event-invalid`).
+
+**Cancellation semantics.** A cancellation is an ordinary leading statement. It is undone only by a
+statement of the same entry that provably follows it; an equal-revision confirmation, an undated one
+against a dated one, or two statements with no `SEQUENCE` at all are a dispute — neither is served and
+the day is `invalid` — until an ordered statement resolves it. A file that stops mentioning a cancelled
+entry leaves it cancelled and its day answered. A cancellation of one `UID` and a confirmation of the
+same collection (ADR 0003 content identity) under **another** `UID` are a contradiction, reported
+`invalid`, never a silent veto; two `UID`s that both cancel it, or one cancelled and one merely omitted,
+settle it as not taking place.
+
+**Accepted-state lifecycle of one entry.**
+
+| Leading state | A deciding edition's current retrieval | Day the statement names | Other days the entry touches |
+| --- | --- | --- | --- |
+| settled, confirmed | states it | served; as fresh as the stating editions | as fresh as those editions |
+| settled, confirmed | read, no longer states it (omission) | withheld, `invalid` — however long it lasts | as fresh as the publishers |
+| settled, confirmed | not usable | withheld, `unavailable` / `invalid` | same |
+| settled, cancelled | states it, or omits it | nothing; as fresh as the publishers | same |
+| settled, cancelled | not usable | nothing; `unavailable` / `invalid` | same |
+| disputed | any | withheld, `invalid` | as fresh as every disputant's publishers |
+
+An omission is resolved only by a statement: the entry confirmed again, an ordered move or
+cancellation, or the same collection restated under another entry. Revision 1 let an omission expire
+after the stale limit, which turned seven days of silence into "nothing scheduled"; that rule is gone.
+Knowledge lifetime (the ledger, for the process) and evidence freshness (each retrieval, 6 h fresh,
+7 d stale-if-error) are now separate: an expired retrieval makes a day `unavailable`, it never
+re-enables an older statement.
+
+**Reconciliation** (`edition-reconciliation.ts`). A request reads every edition that could publish
+about a day in its range (declared period ± 31 days) and then, until nothing is added, every edition
+that published a leading statement of an entry touching a day in it (`decidingEditions`) — so a day
+whose collection another year's file moved away is decided by that file whatever the range. After the
+reads complete, the answer is computed from one synchronous view: the ledger and every consulted
+edition's **current** retrieval (`ScheduleCache.current`), not from what each read happened to return.
+A day's state is the worst of the editions that declare it and of the evidence behind every entry that
+touches it (a leading statement names it, or a current retrieval states the entry on it). A collection
+is served only on a day whose state is usable. `meta.editions` names every consulted edition,
+`retrievedAt` stays the oldest of them, `freshness` is `stale` if any is. **Range independence** follows
+from construction: a day's state and collections depend only on the ledger and on editions that are
+read for every range containing the day; tested by single-day against wide comparisons over every
+three-step history of a bounded alphabet (1 458 histories), and live over 34 areas in three host zones.
+
+Withholding is per day: when one entry on a day is disputed or unconfirmed, the other collections of
+that day are withheld too in a `partial` answer, because the period contract describes days, not
+categories. That is the narrowest scope the contract can express, and it is stated as such.
+
+**Collection modes are declared** (API, additive). `meta.coverage.collectionModes` names, for each
+declared waste type, exactly once and in the order of `wasteTypes`, every `collectionMode` its events
+can carry, derived from the provider's summary mapping. The api-client and the extension's stored
+payload schema refuse a response or an entry with an event outside its declaration (a curbside
+`hazardous` or `small_electronics` collection) or with a declaration that does not match `wasteTypes`;
+the reminder drops any official collection whose mode is not declared before an instruction is formed.
+The frozen AR-009 client strips the new member and is unaffected. Since revision 3 a declaration only
+narrows: the trusted policy in the domain (`collection-policy.ts`) bounds it, so a response that
+declares curbside hazardous waste is refused by the route, the extension and the web (I8 below).
+
+**Ordering in the extension** follows the area snapshot, with a compatibility path
+for earlier answers. See [Phase 3 revision 8](#phase-3-revision-8) below.
+
+**Delivery guarantees** (`showReminder`). Preparation — bringing the cache up to date, calculating
+household bins — awaits the network and can take seconds. The decision is then taken inside one hold of
+the cache (`holdingCache`): the official collections due are read again from the stored entry through
+the gateway's withdrawal checks, the settings are read again, the morning is checked against what was
+shown, the morning is accepted, the notification is created and recorded (revision 3: accepted in
+memory first, so a refused record cannot let a second alarm submit it — finding 7; reminders switched
+off end the run at any point — finding 6; a withdrawal since the decision blocks it — finding 5).
+Within one worker, a cancellation stored by a concurrent refresh therefore lands before the decision and
+is honoured, or after the notification exists; concurrent alarms are serialized, so one morning is
+notified once. Not claimed: exclusion of another worker instance, of a settings save completing between
+the final check and the creation (settings are linearized at that check), or exactly-once delivery
+across a worker restarted between creating and recording (at least once). A notification the browser
+refuses is reported, forgotten and not recorded, so a later alarm reminds again. A drop-off whose window cannot be stated is left out, with its category; every
+other collection of the morning is still announced.
+
+**Requirements for Phase 4** (recorded here, not implemented):
+
+- *Accepted state* is the ledger (leading statements with their publishing editions, per-edition
+  revision high-water) plus, per edition, the latest accepted retrieval and its time. Retrievals and
+  ledger changes must commit in one transaction; the evidence an answer reports must name committed
+  state only.
+- *An authoritative update* is a successful, well-formed retrieval admitted by `admitRetrieval`. A
+  refused one changes nothing but is recorded with its reason.
+- *Must survive a restart*: the ledger, the high-water marks (otherwise a replayed older file is
+  accepted after a restart — today's documented limit), cancellations and disputes, and the retrievals'
+  times, so evidence names keep ordering across processes. Server time must be monotonic per edition.
+- *Cancellation history* is part of accepted state, not of a cache: it must never expire on a timer.
+  Retention of entries no edition publishes any more is a policy decision Phase 4 has to make
+  explicitly; the process currently keeps every `UID` it accepted for its lifetime (bounded by the
+  operator's files: about 1 700 per area and year).
+- *Generic versus provider-specific*: parsing cardinality, lineage, ordering, reconciliation and mode
+  declaration are generic; the summary mapping, manifests, reviewed exceptions (each pinned by summary,
+  exact `LOCATION`, instants and date) and label aliases are provider data.
+
+**Alternatives considered in revision 2.** Patching each finding where it surfaced (a cardinality check
+here, a later timer there) — rejected, because the same root cause, authority taken from whatever a
+layer holds, kept reappearing at the next layer. Resolving disputes by preferring the active or the
+newest-retrieved edition — rejected: it is exactly the arbitrary order the review found. Keeping
+omissions per edition with expiry — rejected: expiry conflates knowledge lifetime with evidence
+freshness. Matching cancellations across `UID`s by content — rejected: it lets one entry silently veto
+another. Withholding only the disputed category within a day — not expressible in the period contract;
+deferred to a contract change if ever needed. Ordering cached schedules by `meta.retrievedAt` or by
+arrival — rejected: one is the oldest retrieval, the other is completion order. Making the whole
+reminder run one transaction — rejected: holding the cache across network requests would block the
+popup and every refresh for seconds; only the decision is held.
+
+**Revision 3 of Phase 3: authority that survives every order, failure and restart.** The independent
+closure review of revision 2 found nine defects (findings 1, 1b and 2–8) with one shared shape: a layer
+still took an answer from whichever value it held, and lost something when two values agreed or when a
+write failed — two agreeing witnesses collapsed into one, a contested positive kept because the two
+answers shared no days, a decision dropped because storage refused it, a check made one await before the
+act it guarded, a category's collection method taken from the response that stated it. Each invariant
+below is stated once and enforced at every boundary it names.
+
+| # | Concern | Invariant | Enforced in |
+| --- | --- | --- | --- |
+| I1 | Source identity and revision authority | An entry is identified by its `UID` across all editions of an area. One statement supersedes another only by `precedes` (higher `SEQUENCE`; equal `SEQUENCE` and a later `LAST-MODIFIED` stated on both sides). Leading statements are the maximal elements of everything accepted; two leading statements merge only at the **same revision with the same content**, so distinct witnesses that agree are kept apart. The entry is settled iff every leading statement says the same thing (`settledOf`). | `source-ledger.ts`, `edition-reconciliation.ts` |
+| I2 | Cancellation and reinstatement | A cancellation is undone only by a statement that provably follows **every** leading witness. A confirmation that follows one witness but is incomparable with another (one dated cancellation, one undated) leaves a dispute; the day is `invalid` until an ordered statement resolves it. | ledger; tested over all six orders of three witnesses, within and across editions |
+| I3 | Retrieval completion order | The accepted state after a set of retrievals does not depend on the order they complete in; nor does a day's answer depend on the request's range. | ledger permutation tests; route completion-order tests (gated providers) |
+| I4 | Accepted state versus freshness | Which statement is current (I1) is never decided by which retrieval is newer; freshness only decides whether a day may still be served (fresh, stale, `unavailable`). An expired retrieval withholds, it never re-enables an older statement. | reconciliation (unchanged from revision 2) |
+| I5 | Reconciliation across editions and windows | On the server, I1–I4. In a client (revision 5), what is known about an area is a **join-semilattice** of witnesses (`schedule-knowledge.ts`): a witness is one retrieval vector (`meta.editions`) with its declaration and what it stated per day; `compareEvidence` orders vectors per calendar (a calendar one side lacks is older than any retrieval); a witness another supersedes is removed with every statement only it made, on **every** day, asked about or not. A day is presentable only when exactly one statement remains and every remaining witness made it; two statements dispute it (`invalid`), a remaining witness that said nothing leaves it unverified, no statement leaves it unknown (both `unavailable`); remaining witnesses under two declarations dispute every day. `join` is commutative, associative and idempotent, and nothing is ever joined into a vector no answer stated, so the result is independent of arrival order and repetition and agreement never adds authority. Presentations carry the per-calendar minimum of the remaining vectors and the oldest retrieval, and are never fed back as answers. An `unavailable` day is no statement. | `schedule-knowledge.ts` (`observe`, `join`, `verdictOf`, `project`) |
+| I6 | Persisted versus in-memory state | One store (`schedule-cache.ts`) owns the cache entry (version 3: `history`, knowledge) and the markers (`schedule-tombstone.ts`) and changes both inside **one serialized hold**. Disk holds the knowledge of the current history; memory holds only what storage refused (`unrecorded`, joined into every read and carried by the next accepted write) and the areas this worker withdrew and has not recovered durably. A refused cache write also records the retrieval vectors of what was decided (`protects`) in the marker: after a restart they are witnesses that state nothing, so whatever they supersede on disk is not presented and nothing is invented for the days the lost answer spoke about. A protection marker is removed only once the durable entry holds every protected vector or a newer one; a marker whose removal is refused is harmless. A restart loses memory; the marker then speaks for it. | `schedule-cache.ts` (`recordAnswer`, `readSchedule`, `withdrawSchedule`, `stateOf`, `persist`), `schedule-tombstone.ts`, `worker-memory.ts` |
+| I7 | Storage failure and recovery | No storage fault turns a known loser into live data: a refused write is reported to the caller as `withheld` naming the requested range `unavailable`, never as the incoming response; an unreadable cache or marker store is **unknown** — nothing about the area is presented, and the answer is kept in memory and decided with the next operation that can read both. A withdrawal is given a **generation** above every one recorded for the area (marker `token`); an entry is current only when written under the withdrawal's generation and observed after it. Requests started before a withdrawal are refused inside the hold (`isCurrent`); the first durable answer after it starts the new history, and every later answer is joined with it like any other (no answer is ever decided "on its own"). Recovery of refused decisions happens on the next accepted write of any area. If every store refuses, a restarted worker has only what disk held (accepted limit). | `gateway.ts` (`cacheSchedule`, `restoreCachedSchedule`, `invalidateCachedSchedule`), `schedule-cache.ts`, `schedule-tombstone.ts` |
+| I8 | Notification eligibility and final submission | An event may cause an instruction only if the **trusted policy** permits its category in its mode (hazardous waste and small electronics only at a drop-off), whatever the response declares; a drop-off only with a window in the source zone, starting on the event's source-local date, ordered at full precision, and with a non-blank place. Ids are unique or exact duplicates (collapsed); the server and the stored payload refuse a conflicting pair, and the reminder drops both of its events. Calculated household bins are residual and bio only. The final checks — reminders enabled, still the same selection, no withdrawal since the decision (epoch), not already accepted — run with nothing awaited between them and `notifications.create`, which is the linearization point. The morning is accepted in memory before creation, forgotten if creation is refused, and recorded best effort; a failed record is retried, and the accepted morning is never submitted twice in one worker. **One morning per notification** (revision 4): the target is the source-local tomorrow in the official calendar's zone; household rules stated in another zone are dropped and the official actions kept; immediately before acceptance the run checks that the source-local date is still the one it decided for, and a run that crossed midnight is abandoned and evaluated once more for the new date. Mornings are recorded per area in one bounded list (`local:shown-reminders`, the newest 64 by date; the legacy `local:last-reminder` is still written and honoured), so switching areas never re-announces one. | `collection-policy.ts` (domain), API route, extension contract, cache, `reminder.ts`, `reminder-state.ts`, web `response-invariants.ts` |
+| I9 | Settings changes during async work | Settings are re-read inside the decision hold; a run whose settings turned reminders off, or changed the selection, ends without notifying — also when the change lands before the run's first settings read resolves. A withdrawal advances a worker-wide epoch synchronously, before its first await, and stamps its area; a run captures the epoch **before it reads the settings** (revision 4; revision 3 sampled it after preparation), so a withdrawal landing anywhere in the run is seen by the final, synchronous check. The area's last known withdrawal status — `withdrawn` or `unknown` — withholds **every** instruction, calculated household bins included, until a fresh answer for the area is stored durably. | `reminder.ts`, `withdrawal-epoch.ts` |
+
+**API error status.** When a strict request cannot be answered, the status describes the **requested**
+days, never a neighbouring edition: any requested day `unavailable` → 503 `UPSTREAM_SOURCE_UNAVAILABLE`;
+otherwise any `invalid` → 502 `UPSTREAM_SOURCE_INVALID`; otherwise (not published) 422
+`SCHEDULE_RANGE_NOT_COVERED`. Unavailability ranks first because it is the transient one: a client
+retries it, whereas an invalid day stays invalid until the source changes.
+
+**The route refuses what it cannot stand behind.** Before serialization the events route checks the
+same domain rules as every client — declared coverage well-formed and within the trusted policy, every
+event of a declared type and mode, every event permitted by the policy and internally consistent (I8),
+every event on a usable day, identities unique or exact duplicates (collapsed) — and answers 502 when
+any fails. An installed AR-009 client knows nothing of declared modes, so the server is its only
+defence (closure review, finding 1).
+
+**Decisions and rejected alternatives (revision 3).**
+
+- *Keep witnesses apart (chosen)* versus *merge agreeing statements* (revision 2) — rejected: merging
+  two incomparable revisions into one witness loses the one a later statement does not follow, so a
+  cancellation could disappear (finding 2). Versus *a total order by retrieval time* — rejected: it is
+  completion order again (I3).
+- *The per-edition revision high-water stays as one value* (`furthest`): it is provably lossless for the
+  only question asked of it — whether a new statement precedes anything the edition already published —
+  because `precedes(c, furthest(a, b))` holds iff `precedes(c, a)` or `precedes(c, b)`.
+- *Trusted policy in the domain (chosen)* versus *trusting the declaration* — rejected: a response cannot
+  authorize itself (finding 1). Versus *a policy per provider* — deferred: Koblenz is the only provider,
+  and every source in scope collects hazardous waste and small electronics only at a drop-off; the
+  declaration may still narrow the policy, never widen it. The api-client stays a structural transport
+  with no workspace dependency (its import-graph test); each consumer applies the domain rule at its own
+  boundary instead of a mirrored copy that could drift.
+- *Disputes at the evidence join (chosen)* versus *keeping the stored entry* (contested positive
+  survives) or *the newest arrival* (completion order) — both rejected. Versus *carrying per-day
+  evidence* in `meta.editions` — rejected for now: it would change the public contract, and
+  quarantining the disputed day is safe until an answer that is newer for that day arrives.
+- *In-memory fences (chosen; replaced in revision 5 by unrecorded knowledge plus protection vectors)* versus
+  *retrying the write until it succeeds* — rejected: it blocks every
+  caller behind a failing store. Versus *answering from disk on failure* — rejected: that is finding 4.
+  Fences are lost on worker restart; the disk then decides, which can resurrect an older entry only if
+  the restart falls between a refused write and the next successful one (residual risk, below).
+- *A synchronous epoch for withdrawals (chosen)* versus *re-reading the tombstone before creation* —
+  rejected: the read is an await, so a withdrawal could still land after it. The epoch is keyed by
+  provider and area without the API origin, so a withdrawal under one origin also blocks another: it can
+  only withhold, never deliver.
+- *Accept-then-create (chosen)* versus *record-then-create* — rejected: a refused record would block
+  the morning forever. Versus *create-then-record* (revision 2) — rejected: a refused record let the
+  next alarm submit again (finding 7).
+
+**Residual risks (revision 3).** In-memory state does not survive a worker restart: a decision whose
+write storage refused is re-taken from disk afterwards, and a morning submitted but not recorded may be
+submitted once more by the restarted worker (at least once, never twice in one worker). Another browser
+profile or worker instance is not excluded. `notifications.create` resolving is evidence that the
+browser accepted the notification, not that the operating system displayed a banner. The ledger grows
+with every distinct `UID`, publisher and unresolved witness over the process's lifetime; it is bounded
+today by the operator's files, not by a policy, and retention is a Phase 4 decision — expiring
+decisions to save memory would reintroduce the false positives revision 2 removed.
+
+**Revision 4 of Phase 3: the client decides per day, then projects.** (History: the client model of this
+section — per-day claims, evidence joins, fences, pending answers — is **superseded by revision 5** below and no
+longer exists in the code. It is kept to explain the review trail.) The closure review of revision 3
+reproduced, with real answers of one API process delivered to the built extension, a cancelled paper
+collection coming back as live data and as two notifications (finding 3 / A), a transient read or write
+failure returning the known loser (4 / B), a withdrawn area still producing a calculated instruction
+(5 / C), the popup presenting the very day the worker had just disputed (D), a gap hiding independent
+later collections during an outage (E), a notification combining two mornings or saying "tomorrow" after
+midnight (F), and an area switch re-announcing a recorded morning (G). One cause underlies A, D and E:
+revision 3 reduced each answer to its first presentable window **before** ordering it, so the days
+outside that window were never compared, a known correction could vanish before it ever became a
+dispute, and a stronger clock was attached to claims it never supported.
+
+*Where authority comes from.* The server's ledger decides which statement is current (I1–I4). A client
+receives answers; each partitions its range into periods and names, per calendar, the retrieval its
+accepted state comes from (`meta.editions`). That evidence is the only order a client can know: transport
+order is meaningless, `meta.retrievedAt` is the oldest retrieval across calendars, and two calendars'
+clocks are incomparable. So the client keeps a **claim per day** — its state (`fresh`, `stale`, `invalid`,
+`not_published` or `disputed`), the evidence it was decided on and when this client stored it — and the
+events of the read days. Every answer is decided day by day against the claim for that day (I5), and only
+the decided claims are projected onto a request: the first run of presentable days of **that** range,
+with every other requested period named. Retention is per claim (seven days from its storage). An entry
+revision 3 stored is converted, not evicted: its served days become claims, its disputes stay disputed,
+its stated `invalid` and `not_published` gaps stay what they were, and nothing else is invented.
+
+*Alternatives considered.*
+
+- *A snapshot id or sequence number from the server* — not chosen. It would totally order the answers of
+  one process, but it changes the public contract; it would have to survive a server restart and span
+  several instances, which needs the durable server state of Phase 4; and it orders answers, not
+  statements, so a narrower later answer would still have to be merged per day. Deferred to Phase 4,
+  together with durable server state; the per-day client model does not preclude it.
+- *The newer timestamp wins* — rejected: `meta.retrievedAt` orders nothing across calendars, and the
+  reviewed natural case is exactly an answer with a newer 2026 clock and no 2027 clock at all.
+- *Whole-answer replacement after reducing to the first window* (revision 3) — rejected: findings A and E.
+- *Per-day evidence on the wire* — not needed: periods and per-calendar evidence suffice once the client
+  keeps the per-day bookkeeping itself. The API contract is unchanged.
+
+*A disputed or unreadable request is its own state.* When every requested day is withheld, the worker
+answers the typed failure `withheld` with the withheld periods — distinct from an unreadable response
+(`invalid_response`) and from an unreachable service — and the popup ranks it above any restore, so the
+first settled render after the decision and every reopen withhold the disputed day, with a localized
+notice and a retry. A refused cache write is reported the same way (I7).
+
+*Ordering guarantees, for one service worker of one browser profile.*
+
+1. The decided claims do not depend on the order answers arrive in: evidence orders them, and where it
+   does not, the day is disputed in every order (tested over every order of the three natural answers).
+2. A dispute or gap on one day withholds that day only; a reminder asks for its one target day.
+3. An answer whose effect is unknown — storage refused it, or the markers could not be read — is never
+   presented as decided, in this worker or a rebuilt one (I6, I7).
+4. A withdrawal that begins at any point after a reminder run started is seen by its final check; an
+   area withdrawn or of unknown status gives no instruction at all until a fresh answer is stored (I9).
+5. One notification names one morning, keyed by that morning; a run that crosses the source's midnight
+   is evaluated again for the new date (I8).
+
+These are guarantees of one worker over the storage it can read. Delivery is **at least once**, never
+exactly once: a morning submitted whose record storage refused can be submitted again by a restarted
+worker. Two profiles, two worker instances or two devices are not coordinated.
+
+**Residual risks (revision 4).** If every store refuses — the cache write **and** the `unpersisted`
+marker, or the eviction **and** the withdrawal marker — a restarted worker has nothing durable that says
+so, and the older record on disk decides again (reproduced by the reviewer's `allWrites` case); no
+persistence guarantee is possible then. An answer older than everything recorded for the area adds
+nothing, not even on days nothing recorded speaks about: a server that answers from an older retrieval
+(for instance after losing its state) yields no new days until it reads the source again, which costs
+availability, never correctness, and is bounded by retention. The withheld notice names each period with
+the shared sentence for a day that could not be loaded; that a day is disputed is said by the notice's
+heading and text, not per period. The server's ledger is still in memory, so a server restart is
+answered from fresh retrievals — correct by evidence, and the durability itself is Phase 4.
+
+**Revision 5 of Phase 3: what the client can know, and a model that claims no more.** The closure review of
+revision 4 delivered four sequences to the built extension that each ended in a real Chromium notification for a
+collection that was not current: a cancellation protected by the `unpersisted` marker was released by an unrelated
+answer that covered other days (finding 1); two answers requested after one withdrawal raced, and the older one
+became the new history (finding 2); three pairwise incomparable answers, two of which agreed, manufactured a joined
+"authority" that outranked the third (finding 3); and a collection moved twice, each move answered narrowly, was
+announced on every date it had ever had (finding 4). They share one cause: revision 4 kept a claim **per day** and
+compared an answer only on the days it covered, so knowledge about one day was never allowed to invalidate another,
+and it combined evidence into vectors no server ever answered from.
+
+*What one answer is evidence of.* An answer names, per calendar, the retrieval its accepted state comes from
+(`meta.editions`); within one server process it is a function of those retrievals, and a narrower request is the
+wider answer filtered (I3). A retrieval is a whole calendar read at once. So a newer retrieval of a calendar
+supersedes what an older one said about **every** day — including days the newer answer was not asked about — while
+saying nothing about those days. Nothing the extension receives identifies a collection across dates: event ids
+name occurrences, and `UID`s never leave the server.
+
+*Two histories the extension cannot tell apart.* An answer read at 10:00 states paper on the 21st; an answer read at
+14:00 for the 22nd alone states paper on the 22nd. In history H1 the collection moved from the 21st to the 22nd; in
+H2 the 21st stays and a second collection was added on the 22nd. Both deliver identical bytes for the 22nd
+(`schedule-knowledge.test.ts`, "two different histories"), and in a third history the 21st was cancelled outright.
+Any rule that keeps presenting the 21st is wrong in H1; any rule that drops it as moved is wrong in H2. Only an
+answer at least as new that covers the 21st decides it. Even an exposed `UID` would not decide H2 versus a
+cancellation, and a content digest of the snapshot would only say *that* something changed. Hence the model below
+presents nothing an older retrieval alone said once a newer one exists, and recovers by revalidation: the popup and
+the reminder always request today and the next 90 days, so the next ordinary request re-covers every stored day.
+
+*The model* (`schedule-knowledge.ts`, I5). Knowledge is a set of **witnesses** — retrieval vectors with their
+declaration and observation time — and, per day, the **statements** made (read with its complete events, `invalid`,
+`not_published`) with the set of witnesses that made each. It is kept as an antichain: a witness another supersedes
+is removed together with every statement only it made. Equal vectors are one witness (the same calendar state asked
+about different days). A day's verdict: one statement made by every remaining witness → presentable; two statements
+→ disputed; a remaining witness that said nothing → unverified; nothing → unknown.
+
+*Properties, and when they hold.* `join` is commutative, associative and idempotent (canonical bytes; tested over
+seeded random histories against an independent reference model, and over all orders of the review's sequences), so
+the result is independent of arrival order, repetition and of the order in which disk, memory and markers are
+combined. It never forms a vector that no answer stated, so agreement adds no authority: P(12:00, 10:00),
+Q(10:00, 12:00) and N(11:00, 11:00) stay concurrent and the day they disagree on stays disputed in all six orders,
+until a witness that supersedes all of them, e.g. (17:00, 17:00), decides it. Disagreement is preserved until such a
+witness arrives. These hold within one area and one declaration of the source, for answers of servers whose
+retrieval times are monotonic per calendar (I1–I4, and the Phase 4 requirement below); retention is the one
+time-dependent rule. Forgetting is never allowed to present a day: when a witness expires (seven days after it was
+last observed, stamps in the future invalid) or the antichain exceeds eight witnesses, only days presentable before
+keep their statements. Presented evidence is the per-calendar **minimum** of the remaining vectors and the oldest
+retrieval, and the gateway never turns a presentation back into an answer.
+
+*Protection scope* (finding 1, I6). When storage refuses the write of a decision, the marker records the decision's
+retrieval vectors (`protects`, a few dozen bytes). After a restart they rejoin as witnesses that state nothing: what
+they supersede on disk is removed, so the days the lost answer could have changed are not presented, and nothing is
+invented for them; every other day keeps its verdict. Evidence sufficient to clear a protection record: a durable
+entry that holds each protected vector or a newer one — then disk itself says what the marker said, whichever days
+later answers covered. An unrelated answer (another area, another day, an older retrieval) clears nothing; an older
+answer recorded after the restart is stored beside the protected vector and stays superseded by it.
+
+*Ordering and ownership* (finding 2, I7). One store owns both storage items, and every operation — read, record,
+withdraw, the reminder's final decision — runs in one serialized hold, so no operation acts on a basis another is
+changing. A withdrawal marks the area in memory synchronously, then records a generation above every generation the
+marker and the entry name and evicts the entry; requests started before it are refused inside the hold; the first
+answer stored durably afterwards starts the new history with that generation, and every later answer — older, newer
+or incomparable — is joined with it. Neither completion order lets an older contender become the history: the newer
+one supersedes it whenever both are known. A second withdrawal during a recovery voids it; a refused recovery stays
+in memory and in the marker; withdrawing another area never touches this one.
+
+*What survives a restart.* Disk: per area the knowledge of its current history (version 3 entry), and the markers
+(withdrawal generations, protected vectors). Lost: unrecorded decisions and unrecovered withdrawals of the worker,
+for which the markers then speak. If both the cache write and the marker write are refused, a restarted worker has
+only what disk held — no storage-backed client can do better (accepted by the review as a limit).
+
+*Alternatives assessed.*
+
+- *A — keep the API, fix client reconciliation (chosen, with C's conservative invalidation).* The client cannot
+  identify collections across dates, so it must not infer moves; it can know which retrieval is newer and invalidate
+  everything an older one said. Cost: after a narrow newer answer, older days are withheld until the next covering
+  request — availability, never safety.
+- *B — an additive API snapshot id or digest, or per-event identity.* Rejected for this phase: a snapshot id orders
+  answers of one process only (it must survive restarts and span instances, which needs Phase 4's durable server
+  state), a digest says that the snapshot changed but not what, and a `UID` does not separate the histories above.
+  None of them makes a narrow answer speak for days it did not cover, so the client would still need A's
+  invalidation. Not precluded: a durable server can add a monotonic snapshot vector later and the client can treat it
+  as one more calendar in the evidence vector without changing the model.
+- *C — authoritative backend with targeted revalidation.* The server already is authoritative within a process
+  (I1–I4); durable cross-process authority is Phase 4. The client-side half — conservative invalidation and
+  revalidation through ordinary covering requests — is what A uses.
+- *Extend `mergeAnswer` per finding* — rejected: each blocker was a day-local rule meeting knowledge it could not
+  represent (another day's supersession, a protected vector, a joined clock).
+
+*Migration* (**corrected in revision 6**). Revision 5 stated here that a released (or revision 3) entry becomes one
+witness. That was wrong: a released entry carries neither `coverage.collectionModes` nor `evidence`, both of which
+the revision 5 entry schema requires, so such an entry failed validation and was **dropped** on read; the conversion
+described never took effect, and its test seeded a fixture that no released build wrote. Revision 6 drops released
+entries deliberately and says so (see *Revision 6 of Phase 3*, "Storage of earlier builds"). Revision 4's version 2
+entry was never released and is dropped. The revision 5 statements about withdrawal and `unpersisted` records are
+superseded by revision 6, which does not read the released marker map either.
+
+*Phase 4 responsibilities.* Durable server state that keeps retrieval times monotonic per calendar across restarts
+and instances (the client's order depends on it); optionally a monotonic snapshot component in `meta.editions`; and
+scheduled refresh so that covering answers keep arriving while the popup is closed.
+
+**Residual risks (revision 5).** Availability: after a narrow newer answer, a day only an older retrieval spoke for is
+withheld until a covering answer arrives (product requests always cover 90 days, so this needs an API-level narrow
+request or a partial answer); a partial answer whose vector lacks a calendar the stored one has is superseded and adds
+nothing. Total write loss (cache and marker both refused) leaves a restarted worker with disk as it was. A storage
+refusal is shown with the withheld notice, whose text speaks of contradicting information (unchanged from revision 4).
+Delivery stays at least once across a restart between creation and record; other profiles or instances are not
+coordinated.
+
+**Revision 6 of Phase 3 (historical).** For current storage, ordering and restart
+guarantees see [revision 8](#phase-3-revision-8). The closure review of
+revision 5 returned seven major findings, each carried to a real Chromium notification or a missing one:
+
+1. a cancellation whose write was refused was released when a later comparison against disk could not read it;
+2. a refused write of a contradiction at an equal retrieval left the day presentable after a restart;
+3. one transient error reading the marker store left a validated cancellation only in memory;
+4. a correction of 2 February was vetoed by a `calendar-2026` coordinate that cannot affect February, so the
+   reminder on 1 February was missed;
+5. beyond the witness bound, forgetting the oldest witnesses brought back a superseded day;
+6. one occurrence identity stated on two days was presented on both;
+7. a second withdrawal at the same instant as the recovery from the first was taken as already recovered.
+
+All seven were reproduced on revision 5 before any change: by repository tests that fail there with an assertion
+(`background/closure-v5.test.ts`), and by the same sequences in a disposable Chromium against the built extension.
+
+*Architecture, reassessed.* Three designs were compared against reordering, incomplete coverage, cancellation safety,
+restart and storage failure, availability, compatibility, complexity and Phase 4:
+
+- *A — correct the client model alone.* Findings 1–3 and 5–7 are client faults and are corrected in the client.
+  Finding 4 is not: an answer's vector says which calendars the **answer** came from, not which ones each **day**
+  depends on, so the client cannot know that `calendar-2026` cannot affect 2 February. Every client-side rule for it
+  (a calendar's declared year, its spillover margin) is a guess the server's lineage rules can contradict — an entry
+  decided by another year's file touches the day — and a wrong guess presents a stale day.
+- *B — a backward-compatible API extension.* The server's reconciliation knows each day's basis exactly: the editions
+  read that reach the day, and the editions of the leading decisions of every lineage touching it. It now says so in
+  `meta.basis`. **Chosen**, together with A for the client faults: the contract is corrected rather than a heuristic
+  added.
+- *C — a thin client* that keeps nothing and always asks. It removes persistence faults by removing persistence, and
+  with it the offline evening reminder and the popup's restore, and it moves the race to the network. Rejected for
+  this phase. Phase 4 makes the server durable; it does not make the client stateless.
+
+*The basis contract* (API, additive). `meta.basis` partitions the requested range into runs
+`{ from, to, editions }`: for each day, the editions read that reach it plus the editions deciding an entry that
+touches it (`basisOf` in `edition-reconciliation.ts`), equal neighbouring days merged. The API always sends it. The
+api-client accepts its absence, since a server from before revision 6 does not send it. When present it must
+partition the range, name only editions of `meta.editions`, name each once, and name at least one on every usable
+day; otherwise the response is refused. A client reading a response without it treats every edition of the response
+as the basis of every day. That is coarser, never wrong. Installed AR-009 clients ignore the member (verified
+against the frozen validators). Rollout: deploy the API before the clients; a client never needs the member to be
+safe, only to recover finding 4's correction at once.
+
+*Identity and supersession* (`schedule-knowledge.ts`).
+
+- **Witnesses.** A witness is *real*, meaning one state the server answered from, or *opaque*: a conservative summary
+  made by compaction, which states nothing.
+- **Claims.** Per day, a claim records its witness, its basis, its state (`fresh`, `stale`, `invalid`,
+  `not_published`, or `withheld` for an expired or compacted claim) and its events.
+- **Supersession of a real claim.** A real witness supersedes it when it read every calendar of the claim's basis no
+  earlier and one of them later. It also supersedes it when it read every calendar the claim's witness read, no
+  earlier, plus one that witness never read (the November case). An answer names every calendar bearing on its range,
+  so the missing calendar either did not exist for the server yet (a ledger only grows), when it may bear on any of
+  that witness's days, or bears on none of them. The client cannot tell which, so the claims go: in the second case at
+  a cost in availability only, on days the newer witness did not answer itself. This rule is witness-level and
+  survives witness removal.
+- **Supersession of an opaque claim.** Only a real witness strictly newer on every calendar of its basis supersedes
+  it. An opaque witness supersedes nothing.
+- **Verdict**, in this order:
+  1. no live claim: *unknown*;
+  2. an opaque or withheld claim: *unverified*;
+  3. an occurrence identity stated differently anywhere: *disputed* on every day it appears (finding 6);
+  4. differing content or declaration: *disputed*;
+  5. a witness without a live claim on the day that read a basis calendar later, unless a speaking witness read
+     everything it read no earlier: *unverified* (finding 4: a witness that read nothing the day depends on cannot
+     veto it);
+  6. otherwise *presentable*: stale when any supporting claim is stale, with the evidence, retrieval and observation
+     of the supporting witnesses only.
+
+*Bounded, never forgetful* (finding 5).
+
+- A witness is removed only when it has no live claim and another real witness read everything it read no earlier.
+- Beyond eight witnesses, every opaque witness and the least recently observed real ones are compacted into one
+  opaque witness. It holds the latest retrieval per calendar and, on each day any of them spoke about, one withheld
+  claim over the union of their bases. Compaction can cost availability; it never presents a day the uncompacted
+  knowledge would not. Tested at 8, 9, 10 and 12 witnesses, across orders, a restart and recovery.
+- Retention: seven days after its last observation (or with a stamp ahead of the clock) a real witness keeps its
+  vector and loses its statements. Claims on presentable days are dropped; others become withheld.
+- Retention applies to stored knowledge **before** new evidence is combined with it. When two observations of one
+  witness merge, the one that still states something keeps its stamp. Otherwise a clock that once ran ahead would
+  expire every equal fresh answer with it.
+- Past-day pruning was removed: it dropped claims that other days' verdicts depend on.
+
+*Persistence and recovery* (findings 1–3; `schedule-cache.ts`, `schedule-tombstone.ts`). Per area, a **record**
+`schedule-cache:<origin>|<provider>|<area>` holds a history (`barrier`, `knowledge`) or a withdrawal (`withdrawn`).
+Beside it, a **guard** `schedule-tombstones:<…>` holds the latest withdrawal identity and, per writing worker, the
+knowledge of decisions the record could not take, as stated (at most eight components, folded beyond that). No
+operation reads or writes another area's items. One serialized hold per worker covers every read, record and
+withdrawal. Reads are retried once; writes are not. Per refusal:
+
+| Refused | What remains on disk | A restarted worker |
+| --- | --- | --- |
+| record write | the decision in this worker's guard component | joins it with the record: the decision stands |
+| record read (twice) | the decision in the guard component; nothing presented now | as above |
+| guard read (twice) | the record, written with the decision behind the barrier it had; nothing presented now | applies the guard on disk to it, whatever it says |
+| guard write or removal | the record with the decision | reads the record; a stale guard only blocks more |
+| both writes | what disk held before | **the total-failure limit**: no storage-backed design can do better |
+
+No operation claims atomicity across the two items. Each rule is safe in whichever order, and with whichever subset,
+of its writes storage accepts; the acceptance matrix asserts every single-boundary case and the total-failure limit.
+A guard that is present and cannot be parsed reads as a withdrawal (`unreadable-guard`), never as nothing.
+
+*Withdrawal identities* (finding 7).
+
+- A withdrawal marks the area in memory synchronously, then writes a fresh random identity to both items blind,
+  together first and each alone on failure. It reads nothing, so no unreadable item can stop it.
+- A record belongs to the current history only when it carries the guard's withdrawal as its `barrier`, so either
+  write alone withdraws the area. Identities cannot collide or be ordered by a clock.
+- The first durable answer afterwards starts the new history behind that barrier. A recovery whose record write was
+  refused lives in the guard beside its withdrawal. Components are only ever written beside the withdrawal the guard
+  names, and a withdrawal replaces them, so a restarted worker recovers from them when the record agrees with the
+  guard about the withdrawal or is absent, and never otherwise.
+- After recovering from its own latest withdrawal, a worker drops any older withdrawal the guard still names.
+
+*Storage of earlier builds.* The whole-map items `schedule-cache` and `schedule-tombstones` of released builds and
+revisions 3–5 are never read: their entries carry no basis or declared modes and cannot be ordered against anything
+recorded now. Converting them would invent the evidence the model rests on. They are removed, best-effort, with the
+first store operation of each worker. A released build's cached schedule is therefore not restored after the update;
+the next ordinary request replaces it.
+
+*Bounded storage.* Per area there is one record and at most one guard. A record holds at most eight witnesses, and
+its days are those its answers covered (the product asks for today and 90 days). A guard holds at most eight
+components, each bounded the same way. There is no sweep across areas: a record of an area the user no longer
+selects stays until it is withdrawn or overwritten, bounded by the areas ever selected per origin (34 for Koblenz).
+
+*Removed from revision 5:* `subsumes`, `unstated`, `frontierOf`, `veil`, `isOpaque`; the protection vectors,
+numbered generations and the whole-map marker record (`readMarkers`, `writeMarkers`, `isWithdrawal`); the version 3
+entry map; and past-day pruning.
+
+*Phase 4 responsibilities.*
+
+- Durable server state that keeps retrievals monotonic per calendar across restarts and instances; both supersession
+  rules and the basis depend on it.
+- The basis computed from that durable ledger.
+- Scheduled refresh, so covering answers keep arriving while the popup is closed.
+
+**Residual risks (revision 6).**
+
+- *Total failure.* With both writes refused, a restarted worker has the disk from before the step. The matrix asserts
+  it as a limit.
+- *Availability of the November rule.* An answer whose range needed fewer calendars, at retrievals another witness
+  read no later, loses the days only it covered until a newer retrieval arrives. Pinned by a test; it never presents.
+- *Old servers.* A server without `meta.basis` gets the coarse fallback, so finding 4's correction waits for a
+  request that needs no calendar the older answer read later. Tested as a documented limit.
+- *Uncoordinated delivery.* Delivery stays at least once across a restart between creation and record. Two
+  concurrently running workers, other profiles or other instances are not coordinated, and the guard's recovery rule
+  assumes one worker at a time, as MV3 provides.
+
+**Timing is read from the calendar text, never from the host** (revision 1). `DTSTART`/`DTEND` are
+parsed from their own property text. A date-time is accepted only as an explicit UTC instant (`…Z`); a
+floating or `TZID` value, `DURATION`, a missing `DTEND` on a timed entry, or mixed value types refuse the
+entry, as do `RRULE`, `RDATE`, `EXDATE` and `RECURRENCE-ID`. The verified source writes every timed value
+as `…Z` (153 of 153 timed entries in each year on 2026-12-20), so this changes no live result; it made
+the reviewed exception independent of `TZ`, where a floating copy had matched on a UTC host.
+
+**Narrow source exceptions** are recorded per manifest, never by loosening a global rule:
+`curbsideLabelAliases` (Horchheimer Höhe's every LOCATION reads "Horcheimer Höhe") and
+`reviewedAllDayEntries` (three Pfaffendorfer Höhe `Gelber Sack` entries published as 23:00–00:00 UTC,
+each pinned by summary, the exact `LOCATION` `Pfaffendorfer Höhe`, exact instants and local date, and
+corroborated by the operator's printed guide). A different instant, summary, night or place — no
+`LOCATION`, a blank one, another area, the area with a qualifier or in another case — is not the reviewed
+entry and still fails `timing-mode-mismatch`; the ordinary all-day rule keeps its own tolerance for
+qualified labels.
+
+**API.** The capability `validity` becomes the envelope of all editions (shape unchanged). The events
+endpoint gains `coverage=complete|partial` (default `complete`) and always returns `meta.periods`, a
+partition of the served range, `meta.editions`, the ordering evidence: each calendar the answer was
+computed from with the retrieval its accepted state comes from, and (revision 6) `meta.basis`, which of
+those calendars each day depends on. Within one reader a later `retrievedAt`
+orders accepted reads of one edition. Equal clocks can disagree across readers.
+`meta.retrievedAt` stays the oldest across calendars and orders nothing.
+A strict request answers the problem of its own unusable days, `unavailable` before
+`invalid` before not published (revision 3, finding 8; see *API error status* above). `complete` keeps the strict v1 meaning — 422 outside the envelope or
+across a declared gap, and the upstream problem (502/503) unless every day was read — so an installed
+AR-009 client receives either a complete answer or the error it already handles, never a 200 that is
+silently missing January. Verified against frozen copies of the AR-009 validators.
+
+**Clients** request `partial` and initially present one window as complete: the first run of read days
+(`servedCoverageOf` in `schedule-format`, shared). Every other requested period is named with its days
+and reason before the schedule, in all four languages, and no surface then says that nothing further
+is published. The api-client refuses a response calling itself `fresh` with a `stale` period, and one
+without `meta.editions`.
+
+**Notifications** (revision 1). One notification per area and morning, built from **actions**, not from
+the first collection: curbside collections share "put out this evening"; drop-offs share an action only
+with the identical window and place. Category, method, presentation and action are kept apart; each
+action names its own categories when there is more than one; the calculation disclosure names only the
+calculated bins; two published drop-off windows are stated as two. Ordering, mode declarations and the
+delivery boundary are described above (revision 2).
+
+**Alternatives rejected.** One area per year (duplicates identity, settings and reminders, and forces
+a rollover migration); a global active-year variable or a yearly provider copy (a code change every
+December, and an all-or-nothing switch on a day both years matter); merging both files into one
+pseudo-calendar before validation (one bad file would fail both years); and treating a later response
+as authoritative over everything (a partial or older response would erase valid days).
+
+### Phase 3 revision 8
+
+**Decision.** The municipal adapter recognizes a UID and its revision. The provider owns
+the accepted ledger, resolution of ties, cancellation, omission and reinstatement. It
+decides the schedule before the API projects the requested dates. The browser decides
+whether a previously observed answer can still be used. Delivery separately checks the
+source day, current settings, policy, withdrawal and prior submission.
+
+The 30 November → 1 December case explains the change. On the first read only the
+2026 edition decides 30 November. On the next read the 2027 file introduces the same
+UID with a higher sequence and a date in its allowed spillover. The old day's dependency
+has changed. An opaque event ID can change with the date, and two independent paper
+collections can coexist. Neither a type match nor the old basis can identify the move.
+
+**Snapshot lifetime.** Each reader starts empty. Successful admission updates one
+edition clock in the same process-local decision as the ledger. `meta.snapshot` may
+include unconsulted and expired files. Its unique coordinates include `meta.editions`
+at their exact retrievals. Membership grows only in one reader. A restart, another
+replica or a retired file can remove a coordinate. Absence says nothing about
+cancellation, withdrawal or which publication is newer. `meta.retrievedAt` is the
+oldest contributing retrieval. Only `periods` grants coverage.
+
+**Ordering.** Keep each day's `basis` alongside the area vector. A strict advance on
+that basis can decide the day without an unrelated file. A covering advance can
+invalidate dates outside the request because the dependency set itself can change.
+Merely remembering an extra unconsulted file cannot resolve a tie. The web replaces
+the displayed range, rejects regressions on used clocks and masks contradictions at
+ties. A change to the declared envelope or zone restarts capability discovery.
+The worker may revalidate once when older responses leave an active, unlinked
+collection on the missing side of a split. An expired vector alone never triggers it.
+
+**Publication order.** A newer fetch can replay an older source after restart.
+Optional `meta.revisions` describes leading statements touching the request using
+area-scoped opaque keys, occurrence IDs, cancellation, sequence and modification
+time. For the same key a higher sequence wins, then a later modification if both
+are dated. Keep incomparable leaders. Both clients use these observations only to
+veto displacement, contradiction and replay. A fresh confirmation still requires
+a served event. A different process ID could neither prove a later source revision nor
+justify clearing this evidence. A public historical ledger or a durable backend
+would exceed this phase.
+
+**Incomplete days.** A declaring edition can be down while a neighbour explicitly
+confirms a move. Its `meta.spillovers` hint never enters ordinary events or makes
+the day complete. For a single-day source outage the worker can re-read the retained
+span once. Only an unexpired, unambiguous cached destination with no competing
+events and a linked correction can support a stale repair. Keep the original cache
+deadline and both dependencies. A new hint alone grants nothing.
+
+Deploy the API first. Older readers ignore the additive fields. Older producers with
+`editions` and optional `basis` still work, with coarser evidence. No client can
+recover an unseen cancellation or a lost source relationship after both histories
+are gone. Durable replay protection remains Phase 4.
+
+**Storage and delivery.** A normal admission writes one complete record. An area withdrawal
+synchronously changes the epoch, discards pending and expanded state, then serializes a
+fresh identity to record and guard. Each write is attempted separately if the combined
+operation fails. No transaction between keys, settings or notifications is assumed.
+After a wait an obsolete completion cannot install pending state, clear the new withdrawal
+or deliver. The serialized withdrawal also retires any pending state when its turn arrives.
+
+Restore and recovery resolve the same pair. A history must follow the effective barrier.
+A complete decision can name an opposite barrier it superseded, so failed cleanup cannot
+undo a successful recovery. A one-sided merge is marked detached. Unlinked positives
+cannot cross a withdrawal. A failed record write keeps the joined decision in memory
+and attempts the guard. On read failure retry once per item, preserve evidence on the
+readable side and fail the caller closed. If no safe merge can be saved, attempt a blind
+quarantine on both items with a non-presentable ordering floor. A durable quarantine can
+lose availability. If all protection writes fail, only this worker knows of the decision.
+The existing final settings and morning checks apply to official and household instructions.
+The popup describes a local refusal as an inability to verify the affected dates.
+
+A shared occurrence ID on two live dates installs vetoes from each participant on both
+dates before compaction or expiry can erase either form. An opaque summary never supplies
+an event. Keep at most eight witnesses and eight guard components. A 256 KiB serialized
+knowledge limit also bounds different contradictory forms at one retrieval. On overflow
+withhold the history and retain the maximum retrieval time as a floor. A recovered day must advance every
+clock in its basis beyond that floor. The floor still applies to other days. Retain
+revision vetoes if they fit within the bound.
+
+**Browsing.** The initial request still ends at the earlier of today plus 90 source-local
+calendar days and the published horizon. A control advances its requested end by up to
+90 days and re-reads from the original start. `complete` retains the 366-day limit.
+`partial` permits a covering request inside declared validity, with unknown areas and
+out-of-envelope ranges refused before source reads. If the first window fails with a source
+or coverage problem and another published year lies beyond it, the foreground may try
+one covering read. A network failure alone triggers no such search.
+
+The initial view uses the first confirmed run. An expanded view can span gaps, listing
+only confirmed runs, naming gaps and excluding local household calculations in them.
+A failed expansion can be retried. Selection changes supersede pending work. The worker
+keeps only the latest expanded view in memory for comparisons. Ordinary persistence of
+a successful expansion retains the initial 91 days, ordering evidence and unresolved
+claims. A new source day starts a new initial window. Background reminders do not page
+through the calendar. No source pin, human review
+date, database or scheduled refresh changes in this decision.
 
 ## Consequences
 

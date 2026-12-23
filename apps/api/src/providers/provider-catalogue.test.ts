@@ -18,7 +18,8 @@ const UNAVAILABLE = { availability: 'unavailable' } as const;
 const OFFICIAL_CAPABILITY = {
   availability: 'available',
   timeZone: 'Europe/Berlin',
-  validity: { from: '2026-01-01', to: '2026-12-31' },
+  // The envelope of both published editions: 2026, which still has December to serve, and 2027.
+  validity: { from: '2026-01-01', to: '2027-12-31' },
 } as const;
 
 const entryOf = (providerId: string) => {
@@ -168,15 +169,17 @@ describe('listServiceAreas', () => {
     });
   });
 
-  it('reports an official area without a published calendar as unavailable rather than hiding it', async () => {
+  it('reports Horchheimer Höhe as available under its own identity now its calendars are verified', async () => {
     const areas = await listServiceAreas(entryOf('koblenz-servicebetrieb'));
-    const withoutCalendar = areas.filter(
+    const unavailable = areas.filter(
       (area) => area.collectionEvents.availability === 'unavailable',
     );
 
-    expect(withoutCalendar.map((area) => area.name)).toEqual(['Horchheimer Höhe']);
-    // Nothing is borrowed: it carries no zone and no window at all.
-    expect(withoutCalendar[0]?.collectionEvents).toEqual({ availability: 'unavailable' });
+    // Listed as unavailable until 2026-12-20. The identifier a person may already have stored is unchanged.
+    expect(unavailable).toEqual([]);
+    expect(areas.find((area) => area.id === 'koblenz-horchheimer-hoehe')?.collectionEvents).toEqual(
+      OFFICIAL_CAPABILITY,
+    );
   });
 
   it('gives every official area a unique identity within the city', async () => {

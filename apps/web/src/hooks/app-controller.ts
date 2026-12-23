@@ -1,5 +1,13 @@
 import type { CollectionEvent } from '@abfall-radar/domain';
-import { deriveSourceToday, type IsoDate, orderEvents } from '@abfall-radar/schedule-format';
+import {
+  browsingCoverageOf,
+  canSearchLaterYears,
+  deriveSourceToday,
+  type IsoDate,
+  inGap,
+  orderEvents,
+  servedCoverageOf,
+} from '@abfall-radar/schedule-format';
 import { toDomainCollectionEvent } from '@/src/adapters/collection-event';
 import {
   type ConfirmedSelectionStore,
@@ -12,6 +20,7 @@ import type {
   CollectionEventListResponse,
   Provider,
   ScheduleGateway,
+  ScheduleRange,
   ServiceArea,
 } from '@/src/adapters/schedule-gateway';
 import type { Clock, DocumentLifecycle, LifecycleSignal, TimerApi } from '@/src/schedule/lifecycle';
@@ -21,6 +30,7 @@ import {
 } from '@/src/schedule/range-recovery-coordinator';
 import {
   checkEventResponse,
+  checkExpansion,
   checkProviderUniqueness,
   checkServiceAreaUniqueness,
   localInvalidResponse,
@@ -29,6 +39,7 @@ import {
 import { deriveTargetRange } from '@/src/schedule/schedule-range';
 import { SourceDateWatchdog } from '@/src/schedule/source-date-watchdog';
 import {
+  type AcceptedSchedule,
   type AppViewState,
   type AreasState,
   announcementIdentity,
@@ -133,6 +144,46 @@ const isAvailable = (
 const officialProviders = (providers: readonly Provider[]): Provider[] =>
   providers.filter((provider) => provider.sourceKind !== 'demo');
 
+/**
+ * The schedule to publish from a validated events response: the first run of days the response read, with
+ * only its events, and every other requested period named.
+ *
+ * The page presents one window as complete, because the featured card, the countdown and "no collection in
+ * this period" all read it that way. A day the response marks unread is therefore never inside it, and an
+ * event on such a day is not shown beside a notice saying the day is incomplete. `undefined` only for a
+ * response with no read day, which the client contract already refuses.
+ */
+const acceptedScheduleOf = (
+  selection: Selection,
+  sourceToday: IsoDate,
+  requested: ScheduleRange,
+  meta: CollectionEventListResponse['meta'],
+  events: readonly CollectionEvent[],
+): AcceptedSchedule | undefined => {
+  const served = servedCoverageOf(meta.periods);
+
+  if (served === undefined) {
+    return undefined;
+  }
+
+  // Read in full: exactly what was published before periods existed. The client has already required the
+  // served range to equal the requested one and every event to fall inside it.
+  if (served.uncovered.length === 0) {
+    return { selection, sourceToday, range: requested, uncovered: [], meta, events };
+  }
+
+  const { from, to } = served.servedRange;
+
+  return {
+    selection,
+    sourceToday,
+    range: { from, to },
+    uncovered: served.uncovered,
+    meta,
+    events: events.filter((event) => event.date >= from && event.date <= to),
+  };
+};
+
 export class AppController {
   #state: ControllerState;
   #announcement: Snapshot['announcement'] | undefined;
@@ -143,6 +194,74 @@ export class AppController {
 
   #selectionToken = 0;
   #scheduleToken = 0;
+  #browsing: number | undefined;
+
+  /** Read the entire visible interval again, including earlier pages. A
+   * failed attempt leaves the accepted schedule and its watchdog intact. */
+  async loadMore(to: string): Promise<boolean> {
+    const state = this.#state;
+    const gateway = this.environment.gateway;
+    const token = this.#scheduleToken;
+    const signal = this.#scheduleController?.signal;
+    if (
+      !gateway ||
+      !signal ||
+      this.#browsing === token ||
+      state.mode !== 'schedule' ||
+      state.schedule.status !== 'accepted'
+    )
+      return false;
+    const previous = state.schedule.schedule;
+    const { meta, selection, sourceToday } = previous;
+    if (to < meta.range.to || to > meta.validTo) return false;
+    const range = { from: meta.range.from, to };
+    this.#browsing = token;
+    try {
+      const answer = await gateway.listCollectionEvents({ ...selection, range }, signal);
+      if (!this.#scheduleIsCurrent(token, selection) || !answer.ok) return false;
+      const capability = {
+        timeZone: meta.source.timeZone,
+        validity: { from: meta.validFrom, to: meta.validTo },
+      };
+      const today = deriveSourceToday(capability.timeZone, this.environment.clock.now());
+      if (!today.ok || today.date !== sourceToday) {
+        this.#restartSchedulePipeline();
+        return false;
+      }
+      const check = checkEventResponse(answer.data, capability);
+      if (check.kind === 'metadata_mismatch') {
+        // A retired edition can change the catalogue envelope mid-session.
+        this.#restartSchedulePipeline();
+        return false;
+      }
+      if (check.kind !== 'accepted') return false;
+      const next = answer.data.meta;
+      const events = this.#toDomainEvents(answer.data);
+      if (!events) return false;
+      const checked = checkExpansion(previous, next, events);
+      if (!checked) return false;
+      const coverage = browsingCoverageOf(checked.periods);
+      if (!coverage) {
+        this.#restartSchedulePipeline();
+        return false;
+      }
+      const { servedRange: display, uncovered } = coverage;
+      this.#publishSchedule({
+        status: 'accepted',
+        schedule: {
+          selection,
+          sourceToday,
+          range: display,
+          uncovered,
+          meta: checked,
+          events: events.filter((e) => !inGap(e.date, uncovered)),
+        },
+      });
+      return true;
+    } finally {
+      if (this.#browsing === token) this.#browsing = undefined;
+    }
+  }
   #selectionController: AbortController | undefined;
   #scheduleController: AbortController | undefined;
   #watchdog: SourceDateWatchdog | undefined;
@@ -1329,7 +1448,7 @@ export class AppController {
       return;
     }
 
-    const events = await gateway.listCollectionEvents(
+    let events = await gateway.listCollectionEvents(
       {
         providerId: selection.providerId,
         serviceAreaId: selection.serviceAreaId,
@@ -1342,6 +1461,18 @@ export class AppController {
       return;
     }
 
+    if (
+      !events.ok &&
+      events.failure.kind === 'problem' &&
+      canSearchLaterYears(events.failure.code, target.range.to, capability.validity.to)
+    ) {
+      const wider = await gateway.listCollectionEvents(
+        { ...selection, range: { from: target.range.from, to: capability.validity.to } },
+        signal,
+      );
+      if (!this.#scheduleIsCurrent(token, selection)) return;
+      if (wider.ok) events = wider;
+    }
     if (!events.ok) {
       if (events.failure.kind === 'cancelled') {
         return;
@@ -1380,8 +1511,18 @@ export class AppController {
     }
 
     const mapped = this.#toDomainEvents(events.data);
+    const accepted =
+      mapped === undefined
+        ? undefined
+        : acceptedScheduleOf(
+            selection,
+            sourceToday.date,
+            events.data.meta.range,
+            events.data.meta,
+            mapped,
+          );
 
-    if (mapped === undefined) {
+    if (accepted === undefined) {
       fail(localInvalidResponse('listCollectionEvents'));
       return;
     }
@@ -1396,13 +1537,7 @@ export class AppController {
         this.#restartSchedulePipeline();
       },
       onPublish: () => {
-        this.#acceptSchedule(selection, {
-          selection,
-          sourceToday: sourceToday.date,
-          range: target.range,
-          meta: events.data.meta,
-          events: mapped,
-        });
+        this.#acceptSchedule(selection, accepted);
       },
     });
   }
@@ -1816,8 +1951,18 @@ export class AppController {
     }
 
     const mapped = this.#toDomainEvents(events.data);
+    const accepted =
+      mapped === undefined
+        ? undefined
+        : acceptedScheduleOf(
+            selection,
+            sourceToday.date,
+            events.data.meta.range,
+            events.data.meta,
+            mapped,
+          );
 
-    if (mapped === undefined) {
+    if (accepted === undefined) {
       return settle(localInvalidResponse('listCollectionEvents'));
     }
 
@@ -1832,13 +1977,7 @@ export class AppController {
       return 'replace';
     }
 
-    this.#acceptSchedule(selection, {
-      selection,
-      sourceToday: sourceToday.date,
-      range: target.range,
-      meta: events.data.meta,
-      events: mapped,
-    });
+    this.#acceptSchedule(selection, accepted);
 
     return 'finished';
   }

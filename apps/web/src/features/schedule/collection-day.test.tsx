@@ -139,8 +139,10 @@ describe("today's collection in the featured card", () => {
     expect(text('next-collection')).toContain(MESSAGES.de.waste.green_waste);
     // Only that one leaves the list; the other two collections today keep their rows, in order.
     expect(rowTitles()).toEqual([MESSAGES.de.waste.paper, MESSAGES.de.waste.yellow_bag]);
-    // Nothing published after today, and not one of today's collections dressed up as a future target.
-    expect(text('countdown-none')).toBe(MESSAGES.de.countdown.noFurtherDates);
+    // October is the end of this page. November and December remain published.
+    expect(text('countdown-none')).toBe(MESSAGES.de.countdown.noFurtherDatesShown);
+    expect(screen.getByRole('button', { name: MESSAGES.de.browse.more })).toBeEnabled();
+    expect(screen.queryByTestId('countdown-target')).toBeNull();
   });
 
   it('names every waste type sharing the next collection date under one countdown', async () => {

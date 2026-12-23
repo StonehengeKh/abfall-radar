@@ -1,6 +1,10 @@
 import { type CollectionEvent, CollectionEventSchema, type WasteType } from '@abfall-radar/domain';
 import { differenceInCalendarDays } from 'date-fns';
-import { type CollectionSourceManifest, SourceFailureError } from '../source';
+import {
+  type CollectionSourceManifest,
+  type ReviewedAllDayEntry,
+  SourceFailureError,
+} from '../source';
 import type { CalendarEntry, ParsedCalendar } from './calendar';
 import {
   buildCanonicalIdentity,
@@ -132,12 +136,23 @@ const normalizeAllDay = (
   // on a curbside entry.
   //
   // The value arrives already unwrapped from its parameters and RFC 5545 unescaped by the parser.
+  //
+  // A manifest may record further exact spellings the operator uses for this one area — Horchheimer Höhe is
+  // published as `Horcheimer Höhe` on every curbside entry of both years. Each alias is checked by the same
+  // rule as the official name, so a place that names neither still fails.
   if (entry.location !== undefined) {
     const label = normalizeLocationName(entry.location);
-    const areaLabel = normalizeLocationName(manifest.areaName);
-    const qualified =
-      label.toLowerCase().startsWith(areaLabel.toLowerCase()) &&
-      QUALIFIER_SEPARATOR.test(label.slice(areaLabel.length));
+    const qualifiedBy = (name: string): boolean => {
+      const areaLabel = normalizeLocationName(name);
+
+      return (
+        label.toLowerCase().startsWith(areaLabel.toLowerCase()) &&
+        QUALIFIER_SEPARATOR.test(label.slice(areaLabel.length))
+      );
+    };
+    const qualified = [manifest.areaName, ...(manifest.curbsideLabelAliases ?? [])].some(
+      qualifiedBy,
+    );
 
     if (label === '' || !qualified) {
       throw new SourceFailureError('event-invalid');
@@ -200,6 +215,76 @@ const normalizeTimeWindow = (entry: CalendarEntry, timeZone: string): Normalized
   };
 };
 
+/**
+ * The reviewed reading of a timed entry as an all-day collection, when one exists and still matches.
+ *
+ * Every member has to agree: the summary, the area label in `LOCATION`, both instants exactly as written, and the
+ * local date the instant falls on in the attested zone. The label is compared exactly — the tolerance the ordinary
+ * all-day rule gives curbside labels (a qualifier, another case, no `LOCATION` at all) is for entries whose timing
+ * the file itself states, and is not extended to an entry read against its stated timing. An entry that was edited in any way no longer matches and is refused by
+ * the ordinary rule, so a review can never be stretched over content nobody looked at.
+ */
+const reviewedAllDayFor = (
+  entry: CalendarEntry,
+  manifest: CollectionSourceManifest,
+  timeZone: string,
+): ReviewedAllDayEntry | undefined => {
+  if (entry.end === undefined) {
+    return undefined;
+  }
+
+  const startsAt = toUtcInstant(entry.start);
+  const endsAt = toUtcInstant(entry.end);
+
+  return manifest.reviewedAllDayEntries?.find(
+    (reviewed) =>
+      reviewed.summary === entry.summary &&
+      entry.location !== undefined &&
+      normalizeLocationName(entry.location) === normalizeLocationName(reviewed.location) &&
+      reviewed.startsAt === startsAt &&
+      reviewed.endsAt === endsAt &&
+      toLocalDateInZone(entry.start, timeZone) === reviewed.date,
+  );
+};
+
+/** How one upstream entry is versioned, so two retrievals of an edition can be put in order. */
+export interface EntryRevision {
+  readonly sequence: number;
+  readonly lastModified: string | undefined;
+}
+
+/**
+ * One retrieval of one edition, normalized.
+ *
+ * `events` are the collections the file confirms. `cancelledEventIds` are identities the file explicitly
+ * marks `STATUS:CANCELLED`; they are statements, not omissions, and are the only removal evidence one
+ * edition can give about a collection another edition publishes. `revisions` is the versioning evidence per
+ * upstream entry.
+ */
+export interface NormalizedEdition {
+  readonly events: readonly CollectionEvent[];
+  readonly cancelledEventIds: readonly string[];
+  readonly revisions: ReadonlyMap<string, EntryRevision>;
+  /** What each upstream entry states, by `UID`: the lineage that orders and resolves it across retrievals. */
+  readonly statements: ReadonlyMap<string, EntryStatement>;
+}
+
+/**
+ * What one upstream entry, identified by its `UID`, states in one retrieval.
+ *
+ * The `UID` is the operator's identity for an entry across its versions; the event ids are the content
+ * identities it currently describes — one per waste type a combined entry announces. A later version of the same
+ * `UID` replaces everything an earlier version stated, wherever it was published, which is how a moved or
+ * cancelled collection supersedes its earlier date instead of appearing next to it.
+ */
+export interface EntryStatement {
+  readonly uid: string;
+  readonly revision: EntryRevision;
+  readonly status: 'confirmed' | 'cancelled';
+  /** Content identities, with the local date each one falls on. */
+  readonly occurrences: readonly { readonly eventId: string; readonly date: string }[];
+}
+
 export interface NormalizeCalendarOptions {
   readonly manifest: CollectionSourceManifest;
   readonly mapping: SummaryMapping;
@@ -208,15 +293,26 @@ export interface NormalizeCalendarOptions {
   readonly digest?: DigestFn;
 }
 
-export const normalizeCalendar = ({
+export const normalizeEdition = ({
   manifest,
   mapping,
   calendar,
   digest = sha256Digest,
-}: NormalizeCalendarOptions): CollectionEvent[] => {
+}: NormalizeCalendarOptions): NormalizedEdition => {
   const collected = new Map<string, { canonical: string; event: CollectionEvent }>();
+  const cancelled = new Map<string, string>();
+  const revisions = new Map<string, EntryRevision>();
+  const statements = new Map<string, EntryStatement>();
 
   for (const entry of calendar.entries) {
+    const revision: EntryRevision = {
+      sequence: entry.sequence,
+      lastModified: entry.lastModified === undefined ? undefined : toUtcInstant(entry.lastModified),
+    };
+    const occurrences: { eventId: string; date: string }[] = [];
+
+    revisions.set(entry.uid, revision);
+
     const mapped = mapping.get(entry.summary);
 
     // An unmapped summary is an outage for this source, on purpose: ingestion never drops an entry it
@@ -225,18 +321,26 @@ export const normalizeCalendar = ({
       throw new SourceFailureError('summary-unmapped');
     }
 
-    const timingKind: TimingKind = entry.isDateOnly ? 'all_day' : 'time_window';
+    const declaredKind: TimingKind = entry.isDateOnly ? 'all_day' : 'time_window';
+    const reviewed =
+      declaredKind === 'time_window' && mapped.timingKind === 'all_day'
+        ? reviewedAllDayFor(entry, manifest, calendar.timeZone)
+        : undefined;
+    const timingKind: TimingKind = reviewed === undefined ? declaredKind : 'all_day';
 
     // The timing form follows the calendar value type and the mode follows the mapping table. When the
-    // two disagree the source has changed in a way the mapping no longer describes.
+    // two disagree the source has changed in a way the mapping no longer describes — unless a person
+    // reviewed exactly this entry and recorded the date it describes.
     if (timingKind !== mapped.timingKind) {
       throw new SourceFailureError('timing-mode-mismatch');
     }
 
-    const normalized =
-      timingKind === 'all_day'
-        ? normalizeAllDay(entry, manifest)
-        : normalizeTimeWindow(entry, calendar.timeZone);
+    const normalized: NormalizedTiming =
+      reviewed !== undefined
+        ? { ...normalizeAllDay({ ...entry, end: undefined }, manifest), date: reviewed.date }
+        : timingKind === 'all_day'
+          ? normalizeAllDay(entry, manifest)
+          : normalizeTimeWindow(entry, calendar.timeZone);
 
     for (const wasteType of mapped.wasteTypes) {
       const identity: EventIdentity = {
@@ -282,6 +386,19 @@ export const normalizeCalendar = ({
         throw new SourceFailureError('event-invalid');
       }
 
+      occurrences.push({ eventId: id, date: normalized.date });
+
+      if (entry.status === 'cancelled') {
+        const previous = cancelled.get(id);
+
+        if (previous !== undefined && previous !== canonical) {
+          throw new SourceFailureError('identity-collision');
+        }
+
+        cancelled.set(id, canonical);
+        continue;
+      }
+
       const existing = collected.get(id);
 
       if (existing !== undefined) {
@@ -297,14 +414,36 @@ export const normalizeCalendar = ({
 
       collected.set(id, { canonical, event: result.data });
     }
+
+    statements.set(entry.uid, { uid: entry.uid, revision, status: entry.status, occurrences });
   }
 
-  return [...collected.values()]
-    .map(({ event }) => event)
-    .toSorted(
-      (left, right) =>
-        left.date.localeCompare(right.date) ||
-        left.type.localeCompare(right.type) ||
-        left.id.localeCompare(right.id),
-    );
+  // One file confirming and cancelling the same collection contradicts itself, and either reading would be
+  // a guess about which entry the operator meant. The edition is refused instead.
+  for (const id of cancelled.keys()) {
+    if (collected.has(id)) {
+      throw new SourceFailureError('event-invalid');
+    }
+  }
+
+  return {
+    events: [...collected.values()].map(({ event }) => event).toSorted(compareCollectionEvents),
+    cancelledEventIds: [...cancelled.keys()].toSorted(),
+    revisions,
+    statements,
+  };
 };
+
+/** Date, then waste type, then identifier: the one order every official schedule is returned in. */
+export const compareCollectionEvents = (left: CollectionEvent, right: CollectionEvent): number =>
+  left.date.localeCompare(right.date) ||
+  left.type.localeCompare(right.type) ||
+  left.id.localeCompare(right.id);
+
+/**
+ * The confirmed events of a calendar. A `STATUS:CANCELLED` entry is validated like any other and then
+ * left out, because it announces that a collection does **not** happen.
+ */
+export const normalizeCalendar = (options: NormalizeCalendarOptions): CollectionEvent[] => [
+  ...normalizeEdition(options).events,
+];

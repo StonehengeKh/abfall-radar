@@ -2,13 +2,17 @@ import type { CollectionEvent } from '@abfall-radar/domain';
 import {
   featuredCollection,
   type HouseholdScheduleResult,
+  inGap,
   listedCollections,
   orderEvents,
   toCollectionEvent,
+  uncoveredNotice,
 } from '@abfall-radar/schedule-format';
 import {
+  CalendarMore,
   CountdownPanel,
   EventRow,
+  type LoadCalendar,
   NextCollectionCard,
   ProvenanceCard,
   type ScheduleView,
@@ -39,7 +43,7 @@ import type { AcceptedSchedule } from '@/src/schedule/view-state';
  * areas — and the official events are never re-ordered or re-dated. All that happens is that both kinds
  * enter one ordered list, each keeping its own `source`.
  */
-const householdEvents = (
+export const visibleHouseholdEvents = (
   household: HouseholdScheduleResult | null,
   schedule: AcceptedSchedule,
 ): readonly CollectionEvent[] =>
@@ -48,7 +52,9 @@ const householdEvents = (
     : household.collections
         .filter(
           (collection) =>
-            collection.date >= schedule.range.from && collection.date <= schedule.range.to,
+            collection.date >= schedule.range.from &&
+            collection.date <= schedule.range.to &&
+            !inGap(collection.date, schedule.uncovered),
         )
         .map((collection) => toCollectionEvent(collection, schedule.selection.serviceAreaId));
 
@@ -57,10 +63,11 @@ const toScheduleView = (
   schedule: AcceptedSchedule,
   household: HouseholdScheduleResult | null,
 ): ScheduleView => ({
-  events: orderEvents([...schedule.events, ...householdEvents(household, schedule)]),
+  events: orderEvents([...schedule.events, ...visibleHouseholdEvents(household, schedule)]),
   sourceToday: schedule.sourceToday,
   timeZone: schedule.meta.source.timeZone,
   range: schedule.range,
+  incomplete: schedule.range.to < schedule.meta.validTo || schedule.uncovered.length > 0,
   source: {
     name: schedule.meta.source.name,
     attribution: schedule.meta.source.attribution,
@@ -94,8 +101,10 @@ const toScheduleView = (
 export const ScheduleSurface = ({
   schedule,
   household = null,
+  loadMore,
 }: {
   readonly schedule: AcceptedSchedule;
+  readonly loadMore?: LoadCalendar;
   /**
    * The calculated household collections, when somebody has switched them on and the rules could be
    * read. `null` covers every other case, and the schedule renders exactly as it did before them.
@@ -108,48 +117,80 @@ export const ScheduleSurface = ({
   const rest = listedCollections(view.events, featuredCollection(view.events, view.sourceToday));
 
   return (
-    <div className="grid gap-3 xl:grid-flow-row-dense xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:gap-4">
+    <div className="grid gap-3 xl:gap-4">
+      {/*
+        The requested days this schedule could not present, first in DOM order and across both columns,
+        so nobody reads an empty January as "nothing scheduled" before learning it could not be loaded.
+        Each period names its own days and its own reason; text carries it, not colour.
+      */}
+      {schedule.uncovered.length === 0 ? null : (
+        <div
+          className="flex min-w-0 flex-col gap-1 rounded-ar-md border border-ar-border bg-ar-surface p-3 text-sm text-ar-danger xl:col-span-2"
+          data-testid="schedule-uncovered"
+          role="status"
+        >
+          {schedule.uncovered.map((period) => (
+            <p key={`${period.from}:${period.to}`}>{uncoveredNotice(messages, locale, period)}</p>
+          ))}
+        </div>
+      )}
+
       {/*
         `self-stretch` on the two panels of the first row, not `items-stretch` on the grid: the row below
         pairs the event list with the source panel, and stretching that one would leave the source card
         as tall as the whole schedule. Stretched, the pair shares the taller natural height, and the
         featured card centres its own content within it.
       */}
-      <CountdownPanel
-        className="min-w-0 xl:col-start-2 xl:row-start-1 xl:self-stretch"
-        locale={locale}
-        messages={messages}
-        view={view}
-      />
+      <div className="grid min-w-0 gap-3 xl:grid-flow-row-dense xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:gap-4">
+        <CountdownPanel
+          className="min-w-0 xl:col-start-2 xl:row-start-1 xl:self-stretch"
+          locale={locale}
+          messages={messages}
+          view={view}
+        />
 
-      <NextCollectionCard
-        className="min-w-0 xl:col-start-1 xl:row-start-1 xl:self-stretch"
-        locale={locale}
-        messages={messages}
-        view={view}
-      />
+        <NextCollectionCard
+          className="min-w-0 xl:col-start-1 xl:row-start-1 xl:self-stretch"
+          locale={locale}
+          messages={messages}
+          view={view}
+        />
 
-      {/* No empty container when the featured collection was the only one the source published. */}
-      {rest.length === 0 ? null : (
-        <ul className="flex min-w-0 flex-col gap-1.5 xl:col-start-1 xl:row-start-2">
-          {rest.map((event) => (
-            <EventRow
-              event={event}
-              key={event.id}
-              locale={locale}
+        {/* No empty container when the featured collection was the only one the source published. */}
+        {rest.length === 0 ? null : (
+          <ul className="flex min-w-0 flex-col gap-1.5 xl:col-start-1 xl:row-start-2">
+            {rest.map((event) => (
+              <EventRow
+                event={event}
+                key={event.id}
+                locale={locale}
+                messages={messages}
+                sourceToday={schedule.sourceToday}
+              />
+            ))}
+          </ul>
+        )}
+
+        {loadMore && (
+          <div className="min-w-0 xl:col-start-1 xl:row-start-3">
+            <CalendarMore
+              key={`${schedule.selection.providerId}|${schedule.selection.serviceAreaId}`}
+              through={schedule.meta.range.to}
+              until={schedule.meta.validTo}
+              uncovered={schedule.uncovered}
               messages={messages}
-              sourceToday={schedule.sourceToday}
+              load={loadMore}
             />
-          ))}
-        </ul>
-      )}
+          </div>
+        )}
 
-      <ProvenanceCard
-        className="min-w-0 xl:col-start-2"
-        locale={locale}
-        messages={messages}
-        view={view}
-      />
+        <ProvenanceCard
+          className="min-w-0 xl:col-start-2"
+          locale={locale}
+          messages={messages}
+          view={view}
+        />
+      </div>
     </div>
   );
 };

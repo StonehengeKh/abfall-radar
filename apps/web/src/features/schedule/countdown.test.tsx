@@ -164,7 +164,15 @@ describe('the countdown to the next collection', () => {
 
   it('says that nothing further is published rather than counting to an invented target', async () => {
     const harness = renderAt('2026-12-15T10:00:00Z', (created) => {
-      created.gateway.queueEvents(ok(events([curbside(), dropOff()])));
+      // This assertion concerns the published horizon, so the response
+      // must actually reach the declared final day.
+      created.gateway.queueEvents(
+        ok(
+          events([curbside(), dropOff()], {
+            range: { from: '2026-08-02', to: '2026-12-31' },
+          }),
+        ),
+      );
     });
 
     await reachSchedule(harness);

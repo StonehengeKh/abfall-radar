@@ -121,7 +121,7 @@ describe('stale-if-error', () => {
     // Not advanced by the failed refresh: a stale response never claims to be newer than it is.
     expect(stale.retrievedAt).toEqual(START);
     expect(stale.staleWarning).toEqual({ reason: 'network-error' });
-    expect(stale.events).toHaveLength(1);
+    expect(stale.snapshot).toHaveLength(1);
   });
 
   it('fails rather than manufacturing a stale value when nothing was ever retrieved', async () => {

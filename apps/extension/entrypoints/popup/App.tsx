@@ -225,7 +225,7 @@ function Popup({ settingsState }: { readonly settingsState: ReturnType<typeof us
     [catalogue, storedProviderId],
   );
 
-  const { view, refresh } = useSchedule({
+  const { view, refresh, loadMore } = useSchedule({
     selection: settings.selection,
     providerVerification: verification,
     onAreaUnavailable: withdrawal.begin,
@@ -697,6 +697,7 @@ function Popup({ settingsState }: { readonly settingsState: ReturnType<typeof us
 
   return (
     <DashboardView
+      loadMore={loadMore}
       view={view}
       householdNotices={householdNotices}
       householdProvenance={householdProvenance}

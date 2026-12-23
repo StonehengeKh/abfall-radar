@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { WasteTypeSchema } from './waste';
+import { HouseholdBinSchema } from './collection-policy';
 
 /**
  * The municipal rules a household collection is calculated from.
@@ -49,8 +49,9 @@ export type IsoWeekday = z.infer<typeof IsoWeekdaySchema>;
  * second municipality may well state the opposite one — or none at all.
  */
 export const WeekParityRuleSchema = z.strictObject({
-  even: WasteTypeSchema,
-  odd: WasteTypeSchema,
+  // Only a household bin: the calculated day becomes a curbside instruction (see `HouseholdBinSchema`).
+  even: HouseholdBinSchema,
+  odd: HouseholdBinSchema,
 });
 
 export type WeekParityRule = z.infer<typeof WeekParityRuleSchema>;

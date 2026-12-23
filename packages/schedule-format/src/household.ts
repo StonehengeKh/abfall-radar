@@ -1,11 +1,11 @@
 import {
   type CollectionEvent,
+  type HouseholdBin,
   type HouseholdBinSetup,
   type HouseholdCollectionRules,
   type HouseholdRuleEdition,
   type IsoWeekday,
   type RuleVerification,
-  type WasteType,
   wasteLabels,
 } from '@abfall-radar/domain';
 import { addCalendarDays, type IsoDate } from './source-day';
@@ -273,7 +273,7 @@ export const replacementAuthoritiesFor = (
 export const wasteTypeForDate = (
   edition: Pick<HouseholdRuleEdition, 'parity'>,
   date: IsoDate,
-): WasteType | null => {
+): HouseholdBin | null => {
   const isoWeek = isoWeekOf(date);
 
   return isoWeek === null
@@ -369,7 +369,7 @@ const nominalDates = (weekday: IsoWeekday, from: IsoDate, to: IsoDate): IsoDate[
 export interface HouseholdCollection {
   readonly id: string;
   readonly date: IsoDate;
-  readonly type: WasteType;
+  readonly type: HouseholdBin;
   readonly nominalDate: IsoDate;
   readonly movedFrom: IsoDate | null;
   /** The holiday the operator named for the replacement, when there was one. */
@@ -554,7 +554,7 @@ export interface ApplicableEdition {
  * `calculated:` leads the identifier so it can never be mistaken for an official event's id — the two
  * live in one ordered list, and an id is what deduplication and reminders key on.
  */
-const identityFor = (setup: HouseholdBinSetup, nominalDate: IsoDate, type: WasteType): string =>
+const identityFor = (setup: HouseholdBinSetup, nominalDate: IsoDate, type: HouseholdBin): string =>
   `calculated:${setup.providerId}:${setup.serviceAreaId}:${nominalDate}:${type}`;
 
 /** What one edition's table says about one nominal date, inside the range it is authoritative for. */

@@ -90,6 +90,13 @@ export interface PopupMessages {
     readonly rangeNotCoveredTitle: string;
     readonly rangeNotCoveredBody: string;
     readonly errorTitle: string;
+    /**
+     * No requested day can be presented: two valid official answers contradict each other about them, or nothing
+     * readable is known. Shown instead of any stored schedule, with each period named.
+     */
+    readonly withheldTitle: string;
+    readonly withheldBody: string;
+    readonly unverifiedPeriod: (period: string) => string;
     readonly supportReference: string;
     readonly retry: string;
     readonly emptyTitle: string;
@@ -103,6 +110,7 @@ export interface PopupMessages {
     readonly liveStale: string;
     readonly cached: Record<CachedReason, string>;
     readonly rangeNotCovered: string;
+    readonly withheld: string;
     readonly error: string;
   };
   readonly status: {
@@ -118,6 +126,7 @@ export interface PopupMessages {
     readonly timeout: string;
     readonly cancelled: string;
     readonly invalid_response: string;
+    readonly withheld: string;
     readonly unsupported_message: string;
     readonly problems: Record<ProblemCode, string>;
     readonly generic: string;
@@ -252,6 +261,10 @@ const de: PopupMessages = {
     rangeNotCoveredBody:
       'Die offizielle Quelle veröffentlicht für den aktuellen Zeitraum keine Termine. Sobald der Betrieb den nächsten Zeitraum veröffentlicht, erscheinen die Termine hier.',
     errorTitle: 'Termine nicht verfügbar',
+    withheldTitle: 'Termine zurückgehalten',
+    withheldBody:
+      'AbfallRadar konnte die Termine nicht zuverlässig bestätigen. Bitte versuche es erneut.',
+    unverifiedPeriod: (period) => `Termine für ${period} konnten nicht bestätigt werden.`,
     supportReference: 'Referenz für den Support:',
     retry: 'Erneut versuchen',
     emptyTitle: 'Keine Abholung in diesem Zeitraum',
@@ -272,6 +285,7 @@ const de: PopupMessages = {
         'Die Aktualisierung hat einen älteren Abruf der Quelle geliefert. Der neuere gespeicherte Stand wird weiterhin angezeigt.',
     },
     rangeNotCovered: 'Für diesen Zeitraum veröffentlicht die Quelle keinen Kalender.',
+    withheld: 'Für den gewählten Zeitraum können keine gesicherten Termine angezeigt werden.',
     error: 'Die Termine konnten nicht geladen werden.',
   },
   status: {
@@ -296,6 +310,7 @@ const de: PopupMessages = {
     timeout: 'Die Anfrage an die AbfallRadar-API hat zu lange gedauert.',
     cancelled: 'Die Anfrage wurde abgebrochen.',
     invalid_response: 'Die Antwort der AbfallRadar-API war unlesbar.',
+    withheld: 'Für diesen Zeitraum können keine gesicherten Termine angezeigt werden.',
     unsupported_message: 'Die Erweiterung konnte die Termine nicht abrufen.',
     problems: {
       PROVIDER_NOT_FOUND:
@@ -426,6 +441,9 @@ const en: PopupMessages = {
     rangeNotCoveredBody:
       'The official source publishes no dates for the current period. Once the operator publishes the next period, the dates will appear here.',
     errorTitle: 'Dates not available',
+    withheldTitle: 'Dates withheld',
+    withheldBody: 'AbfallRadar could not verify these dates. Please try again.',
+    unverifiedPeriod: (period) => `Collection dates for ${period} could not be verified.`,
     supportReference: 'Support reference:',
     retry: 'Try again',
     emptyTitle: 'No collection in this period',
@@ -445,6 +463,7 @@ const en: PopupMessages = {
         'The refresh returned an older retrieval of the source. The newer stored version is still shown.',
     },
     rangeNotCovered: 'The source publishes no calendar for this period.',
+    withheld: 'No confirmed dates can be shown for the selected period.',
     error: 'The dates could not be loaded.',
   },
   status: {
@@ -468,6 +487,7 @@ const en: PopupMessages = {
     timeout: 'The request to the AbfallRadar API took too long.',
     cancelled: 'The request was cancelled.',
     invalid_response: 'The response from the AbfallRadar API could not be read.',
+    withheld: 'No confirmed dates can be shown for this period.',
     unsupported_message: 'The extension could not retrieve the dates.',
     problems: {
       PROVIDER_NOT_FOUND: 'This waste operator is no longer available. Please choose it again.',
@@ -596,6 +616,9 @@ const uk: PopupMessages = {
     rangeNotCoveredBody:
       'Офіційне джерело не публікує дат на поточний період. Щойно оператор опублікує наступний період, дати з’являться тут.',
     errorTitle: 'Дати недоступні',
+    withheldTitle: 'Дати приховано',
+    withheldBody: 'Не вдалося перевірити дати в AbfallRadar. Спробуйте ще раз.',
+    unverifiedPeriod: (period) => `Дати вивезення за період ${period} не вдалося підтвердити.`,
     supportReference: 'Ідентифікатор для підтримки:',
     retry: 'Спробувати ще раз',
     emptyTitle: 'У цьому періоді вивезення немає',
@@ -615,6 +638,7 @@ const uk: PopupMessages = {
         'Оновлення повернуло старіше отримання з джерела. Новішу збережену версію показано й надалі.',
     },
     rangeNotCovered: 'Джерело не публікує календар на цей період.',
+    withheld: 'Для вибраного періоду не можна показати підтверджені дати.',
     error: 'Не вдалося завантажити дати.',
   },
   status: {
@@ -638,6 +662,7 @@ const uk: PopupMessages = {
     timeout: 'Запит до API AbfallRadar тривав надто довго.',
     cancelled: 'Запит скасовано.',
     invalid_response: 'Відповідь API AbfallRadar не вдалося прочитати.',
+    withheld: 'Для цього періоду не можна показати підтверджені дати.',
     unsupported_message: 'Розширенню не вдалося отримати дати.',
     problems: {
       PROVIDER_NOT_FOUND: 'Цей оператор більше недоступний. Оберіть його ще раз.',
@@ -765,6 +790,9 @@ const ru: PopupMessages = {
     rangeNotCoveredBody:
       'Официальный источник не публикует дат на текущий период. Как только оператор опубликует следующий период, даты появятся здесь.',
     errorTitle: 'Даты недоступны',
+    withheldTitle: 'Даты скрыты',
+    withheldBody: 'Не удалось проверить даты в AbfallRadar. Повторите попытку.',
+    unverifiedPeriod: (period) => `Даты вывоза за период ${period} не удалось подтвердить.`,
     supportReference: 'Идентификатор для поддержки:',
     retry: 'Повторить',
     emptyTitle: 'В этом периоде вывоза нет',
@@ -784,6 +812,7 @@ const ru: PopupMessages = {
         'Обновление вернуло более старое получение из источника. Более новая сохранённая версия по-прежнему показана.',
     },
     rangeNotCovered: 'Источник не публикует календарь на этот период.',
+    withheld: 'Для выбранного периода нельзя показать подтверждённые даты.',
     error: 'Не удалось загрузить даты.',
   },
   status: {
@@ -808,6 +837,7 @@ const ru: PopupMessages = {
     timeout: 'Запрос к API AbfallRadar длился слишком долго.',
     cancelled: 'Запрос отменён.',
     invalid_response: 'Ответ API AbfallRadar не удалось прочитать.',
+    withheld: 'Для этого периода нельзя показать подтверждённые даты.',
     unsupported_message: 'Расширению не удалось получить даты.',
     problems: {
       PROVIDER_NOT_FOUND: 'Этот оператор больше недоступен. Выберите его заново.',

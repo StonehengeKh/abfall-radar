@@ -11,7 +11,8 @@ import { CONTRACT_COMPATIBILITY_ASSERTIONS } from './compatibility';
 describe('the generated-contract compatibility assertions', () => {
   it('pins every response validator this client reads', () => {
     expect(Object.keys(CONTRACT_COMPATIBILITY_ASSERTIONS).toSorted()).toEqual([
-      'collectionEventListResponseMatchesContract',
+      'collectionEventListResponseAcceptsEveryContractBody',
+      'collectionEventListResponseMatchesContractBesideBasis',
       'collectionEventsNotFoundProblemIsAccepted',
       'problemDetailsAcceptsEveryContractBody',
       'providerListResponseMatchesContract',

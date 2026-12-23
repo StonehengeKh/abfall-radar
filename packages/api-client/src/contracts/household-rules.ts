@@ -24,9 +24,16 @@ export const IsoWeekdaySchema = z.union([
 
 export type IsoWeekday = z.infer<typeof IsoWeekdaySchema>;
 
+/**
+ * The bins a household rule may name. A calculated day is turned into a curbside instruction ("put it out tonight"),
+ * so a rule naming any other category — above all one accepted only at a drop-off — is refused here rather than
+ * calculated. The same set as the domain's `HouseholdBinSchema`, restated because this package trusts no other.
+ */
+export const HouseholdBinTransportSchema = WasteTypeTransportSchema.extract(['residual', 'bio']);
+
 export const WeekParityRuleSchema = z.object({
-  even: WasteTypeTransportSchema,
-  odd: WasteTypeTransportSchema,
+  even: HouseholdBinTransportSchema,
+  odd: HouseholdBinTransportSchema,
 });
 
 export const CollectionDateReplacementSchema = z.object({

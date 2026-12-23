@@ -128,9 +128,34 @@ export const meta = (overrides: Record<string, unknown> = {}): Record<string, un
   freshness: 'fresh',
   coverage: {
     wasteTypes: ['paper', 'yellow_bag', 'green_waste', 'hazardous', 'small_electronics'],
+    // As the Koblenz source declares them: hazardous waste and small electronics only at a drop-off.
+    collectionModes: [
+      { wasteType: 'paper', modes: ['curbside'] },
+      { wasteType: 'yellow_bag', modes: ['curbside'] },
+      { wasteType: 'green_waste', modes: ['curbside'] },
+      { wasteType: 'hazardous', modes: ['mobile_drop_off'] },
+      { wasteType: 'small_electronics', modes: ['mobile_drop_off'] },
+    ],
   },
   range: { from: '2026-08-02', to: '2026-10-31' },
+  // One calendar, retrieved when the response says, unless a test describes the evidence itself.
+  editions: [
+    {
+      id: 'calendar-2026',
+      retrievedAt: (overrides.retrievedAt as string | undefined) ?? '2026-07-29T08:14:02.000Z',
+    },
+  ],
   ...overrides,
+  // Read in full for whatever range the test chose, unless it describes the periods itself.
+  periods: overrides.periods ?? [
+    {
+      ...((overrides.range as { from: string; to: string } | undefined) ?? {
+        from: '2026-08-02',
+        to: '2026-10-31',
+      }),
+      state: 'fresh',
+    },
+  ],
 });
 
 export const events = (

@@ -3,7 +3,7 @@ import type { CollectionEvent } from '@abfall-radar/domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
 import type { HouseholdRulesSummary, RestoredSchedulePayload } from '@/src/messaging/contract';
-import { writeCacheEntry } from '@/src/storage/schedule-cache';
+import { resetReminderMemory } from '@/src/storage/reminder-state';
 import { defaultSettings, type HouseholdSetup } from '@/src/storage/settings';
 import {
   invalidateSelectionIfMatches,
@@ -16,12 +16,16 @@ import {
   curbsideEvent,
   evidenceFor,
   mobileDropOffEvent,
+  modesFor,
   OFFICIAL_AREA_ID,
   OFFICIAL_PROVIDER_ID,
+  PROVENANCE,
   restoredSchedule,
   schedule,
   UNAVAILABLE_AREA_ID,
 } from '@/src/test/fixtures';
+import { seedSchedule } from '@/src/test/schedule-store';
+import { touchesStore } from '@/src/test/worker-world';
 import { createGateway, type Gateway } from './gateway';
 import {
   CURBSIDE_REMINDER_MESSAGE,
@@ -502,6 +506,27 @@ describe('showReminder', () => {
     expect(created.mock.calls).toHaveLength(1);
   });
 
+  it('never tells anyone to put out a category the source collects only at a drop-off, however it arrived', async () => {
+    // The stub hands the schedule over unvalidated, as a defect or a weaker build somewhere upstream would: this is
+    // the last check before an instruction is formed, and it holds on its own.
+    await withSelection({ visibleWasteTypes: ['paper', 'hazardous'] });
+
+    const created = watchNotifications();
+    const { gateway } = createStubGateway(
+      restoredSchedule({
+        events: [curbsideEvent('2026-03-10', 'hazardous'), curbsideEvent('2026-03-10')],
+      }),
+    );
+
+    await showReminder({ gateway, now: () => NOW });
+
+    expect(created.mock.calls).toHaveLength(1);
+    expect(optionsOf(created.mock.calls[0])).toMatchObject({
+      title: 'Morgen: Altpapier',
+      message: CURBSIDE_REMINDER_MESSAGE,
+    });
+  });
+
   it('names the same collection whichever order two same-day events arrive in', async () => {
     // More than one visible collection can fall on the reminder day. Taking the first match named whichever
     // waste type the response happened to list first, so two runs over the same data could announce different
@@ -511,7 +536,9 @@ describe('showReminder', () => {
     const paper = curbsideEvent('2026-03-10');
     const bio = curbsideEvent('2026-03-10', 'bio');
 
-    const forward = createStubGateway(restoredSchedule({ events: [paper, bio] }));
+    // Bio has to be declared: the reminder announces only what the source says it collects, and how.
+    const coverage = [...PROVENANCE.coverage, 'bio' as const];
+    const forward = createStubGateway(restoredSchedule({ events: [paper, bio], coverage }));
     const created = watchNotifications();
 
     await showReminder({ gateway: forward.gateway, now: () => NOW });
@@ -519,17 +546,21 @@ describe('showReminder', () => {
     const firstTitle = optionsOf(created.mock.calls[0])?.title;
 
     created.mockClear();
-    // The reminder announces one collection only once, so the record of it has to be cleared for the second run.
-    await fakeBrowser.storage.local.remove('last-reminder');
+    // The reminder announces one collection only once, so the record of it has to be cleared for the second run —
+    // and, since revision 3, this worker's memory of having submitted it.
+    // Both records of it since revision 4 (finding G): the per-area list and the legacy last morning.
+    await fakeBrowser.storage.local.remove(['last-reminder', 'shown-reminders']);
+    resetReminderMemory();
     await withSelection({ visibleWasteTypes: ['paper', 'bio'] });
 
-    const reversed = createStubGateway(restoredSchedule({ events: [bio, paper] }));
+    const reversed = createStubGateway(restoredSchedule({ events: [bio, paper], coverage }));
 
     await showReminder({ gateway: reversed.gateway, now: () => NOW });
 
     expect(optionsOf(created.mock.calls[0])?.title).toBe(firstTitle);
-    // `bio` sorts before `paper`, so the order is the shared one rather than the arrival order.
-    expect(firstTitle).toBe('Morgen: Biotonne');
+    // `bio` sorts before `paper`, so the order is the shared one rather than the arrival order. Both are
+    // named: two collections on one morning are two bins to put out.
+    expect(firstTitle).toBe('Morgen: Biotonne und Altpapier');
   });
 
   it('reads the schedule through the gateway rather than any provider', async () => {
@@ -541,7 +572,11 @@ describe('showReminder', () => {
 
     await showReminder({ gateway, now: () => NOW });
 
-    expect(restoreCachedSchedule).toHaveBeenCalledWith(SELECTION);
+    // Since revision 4 (finding E) the reminder asks the cache about its one day, not a 90-day window.
+    expect(restoreCachedSchedule).toHaveBeenCalledWith(SELECTION, undefined, {
+      daysAhead: 1,
+      at: NOW,
+    });
   });
 });
 
@@ -622,8 +657,10 @@ describe('showReminder without a usable cache', () => {
       validFrom: '2026-01-01',
       validTo: '2026-12-31',
       freshness: 'fresh',
-      coverage: { wasteTypes: ['paper'] },
+      coverage: { wasteTypes: ['paper'], collectionModes: modesFor(['paper']) },
       range,
+      periods: [{ ...range, state: 'fresh' }],
+      editions: [{ id: 'calendar-2026', retrievedAt: '2026-03-09T17:00:00.000Z' }],
     },
   });
 
@@ -727,7 +764,7 @@ describe('showReminder without a usable cache', () => {
     await withSelection();
 
     // Stored well beyond the retention window, so the read evicts it before the reminder sees it.
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -748,7 +785,7 @@ describe('showReminder without a usable cache', () => {
     await withSelection();
 
     // A perfectly valid entry, served for a window that ends before the day being reminded about.
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -814,7 +851,7 @@ describe('showReminder without a usable cache', () => {
   it('invalidates the cache and notifies nothing when the area is now unavailable', async () => {
     await withSelection();
 
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -945,7 +982,7 @@ describe('showReminder without a usable cache', () => {
     await withSelection();
 
     // The fast path: a covering cache answers without touching the network at all.
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -1051,7 +1088,7 @@ describe('showReminder without a usable cache', () => {
      * the reminder and the catalogue would never be reached.
      */
     const seedRestorableEmptyCache = async (): Promise<void> => {
-      await writeCacheEntry({
+      await seedSchedule({
         origin: ORIGIN,
         providerId: OFFICIAL_PROVIDER_ID,
         serviceAreaId: OFFICIAL_AREA_ID,
@@ -1253,7 +1290,7 @@ describe('showReminder without a usable cache', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -1276,7 +1313,7 @@ describe('showReminder without a usable cache', () => {
        * selection was cleared so a reminder returns before it touches a cache at all. Either alone suffices.
        */
       await withSelection();
-      await writeCacheEntry({
+      await seedSchedule({
         origin: ORIGIN,
         providerId: OFFICIAL_PROVIDER_ID,
         serviceAreaId: OFFICIAL_AREA_ID,
@@ -1289,7 +1326,7 @@ describe('showReminder without a usable cache', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -1340,7 +1377,7 @@ describe('showReminder without a usable cache', () => {
        * cache. It produces none, because there is nothing left.
        */
       await withSelection();
-      await writeCacheEntry({
+      await seedSchedule({
         origin: ORIGIN,
         providerId: OFFICIAL_PROVIDER_ID,
         serviceAreaId: OFFICIAL_AREA_ID,
@@ -1658,7 +1695,9 @@ describe('the window a mobile-drop-off notification states', () => {
       [hazardous, electronics],
       [electronics, hazardous],
     ]) {
+      // A fresh worker each time: storage and, since revision 3, the memory of a submitted morning.
       fakeBrowser.reset();
+      resetReminderMemory();
       await withSelection({ visibleWasteTypes: ['hazardous', 'small_electronics'] });
 
       const { gateway } = createStubGateway(
@@ -2370,8 +2409,17 @@ describe('one notification per morning across settings changes', () => {
     expect(await run(created)).toBe(1);
     expect(await run(created)).toBe(1);
 
-    // What the browser probe actually did between its two deliveries, made explicit.
-    await browser.storage.local.remove('last-reminder');
+    // What the browser probe actually did between its two deliveries, made explicit — both records of the morning
+    // since revision 4 (finding G): the per-area list and the legacy last morning.
+    await browser.storage.local.remove(['last-reminder', 'shown-reminders']);
+
+    /*
+     * Changed in revision 3 of Phase 3 (finding 7): the worker that submitted the morning remembers it in memory, so
+     * a lost record no longer brings it back in that worker. A restarted worker has only the record to go by.
+     */
+    expect(await run(created)).toBe(1);
+
+    resetReminderMemory();
 
     expect(await run(created)).toBe(2);
   });

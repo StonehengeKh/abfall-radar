@@ -173,6 +173,17 @@ const followAndRead = async (
 
       assertApprovedOrigin(next, manifest.origin);
 
+      /*
+       * The approved address is a path, not only an origin. One operator serves every edition of every area
+       * from the same host, so a redirect that stays on the origin but leaves the path can deliver another
+       * edition's — or another area's — file under this one's name, and a well-formed file for the wrong
+       * calendar is the hardest kind of wrong to notice. The query may change (the operator adds a session
+       * token on the way); the path may not.
+       */
+      if (next.pathname !== new URL(manifest.calendarUrl).pathname) {
+        throw new SourceFailureError('redirect-off-path');
+      }
+
       if (visited.has(next.href)) {
         throw new SourceFailureError('redirect-loop');
       }

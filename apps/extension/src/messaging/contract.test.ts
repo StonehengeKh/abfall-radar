@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { HouseholdRulesSummarySchema } from './contract';
+import { curbsideEvent, mobileDropOffEvent, schedule } from '@/src/test/fixtures';
+import { HouseholdRulesSummarySchema, SchedulePayloadSchema } from './contract';
 
 /**
  * The worker boundary's own copy of the ambiguity invariants.
@@ -122,5 +123,72 @@ describe('the household rules a worker hands the popup', () => {
     expect(parse(edition({ replacementAuthority: undefined })).success).toBe(false);
     expect(parse(edition({ weekYear: 2026.5 })).success).toBe(false);
     expect(parse(null).success).toBe(false);
+  });
+});
+
+/**
+ * The stored schedule restates the source's collection modes, because a persisted entry comes back through this
+ * schema on every read and never through the HTTP client again.
+ */
+describe('SchedulePayloadSchema and the declared collection modes', () => {
+  it('accepts events collected the way their types declare', () => {
+    expect(SchedulePayloadSchema.safeParse(schedule()).success).toBe(true);
+  });
+
+  it.each(['hazardous', 'small_electronics'] as const)(
+    'refuses %s stored as a curbside collection, at that event’s own mode',
+    (wasteType) => {
+      const parsed = SchedulePayloadSchema.safeParse(
+        schedule({ events: [curbsideEvent('2026-03-10', wasteType)] }),
+      );
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.map((issue) => issue.path.join('.'))).toEqual([
+        'events.0.collectionMode',
+      ]);
+    },
+  );
+
+  it('refuses a drop-off for a type declared as curbside only', () => {
+    const dropOff = { ...mobileDropOffEvent('2026-03-21'), wasteType: 'paper' as const };
+
+    expect(SchedulePayloadSchema.safeParse(schedule({ events: [dropOff] })).success).toBe(false);
+  });
+
+  it.each([
+    ['without declared modes, as stored before they existed', { collectionModes: undefined }],
+    [
+      'with modes out of order',
+      { collectionModes: [...schedule().provenance.collectionModes].reverse() },
+    ],
+    [
+      'with a declared type missing its modes',
+      { collectionModes: schedule().provenance.collectionModes.slice(1) },
+    ],
+  ])('refuses an entry %s', (_case, change) => {
+    const stored = schedule();
+
+    expect(
+      SchedulePayloadSchema.safeParse({
+        ...stored,
+        provenance: { ...stored.provenance, ...change },
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    ['without evidence, as stored before it existed', { evidence: undefined }],
+    ['with no evidence', { evidence: [] }],
+    [
+      'naming one calendar twice',
+      {
+        evidence: [
+          { id: 'calendar-2026', retrievedAt: '2026-03-01T08:14:02.000Z' },
+          { id: 'calendar-2026', retrievedAt: '2026-03-01T09:14:02.000Z' },
+        ],
+      },
+    ],
+  ])('refuses an entry %s', (_case, change) => {
+    expect(SchedulePayloadSchema.safeParse({ ...schedule(), ...change }).success).toBe(false);
   });
 });

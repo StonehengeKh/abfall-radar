@@ -140,6 +140,24 @@ describe('the editions a provider publishes', () => {
     expect(parse(boundary).success).toBe(true);
   });
 
+  // Closure review of Phase 3 revision 2, finding 1: a parity rule may name only a bin a household puts out.
+  it.each([
+    'hazardous',
+    'small_electronics',
+    'paper',
+    'yellow_bag',
+    'green_waste',
+    'christmas_tree',
+  ] as const)('refuses a parity rule naming %s, which is not a household bin', (wasteType) => {
+    expect(
+      HouseholdCollectionRulesSchema.safeParse({
+        ...rulesOf(edition()),
+        // Untrusted input: built as a plain value, because the type no longer admits it.
+        editions: [edition(), { ...arriving, parity: { even: wasteType, odd: 'bio' } }],
+      }).success,
+    ).toBe(false);
+  });
+
   it('refuses an edition list with nothing in it', () => {
     expect(parse().success).toBe(false);
   });

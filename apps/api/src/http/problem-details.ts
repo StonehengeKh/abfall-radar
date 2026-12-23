@@ -316,6 +316,11 @@ export class ApiProblem extends Error {
     return new ApiProblem('UPSTREAM_SOURCE_INVALID');
   }
 
+  /** The official source did not answer for the days asked for, so a retry may succeed. */
+  static upstreamSourceUnavailable(): ApiProblem {
+    return new ApiProblem('UPSTREAM_SOURCE_UNAVAILABLE');
+  }
+
   /**
    * Translates a provider failure into its documented status. The provider decides whether a source was
    * unusable or unreachable; this only maps that decision onto the contract, and carries across no

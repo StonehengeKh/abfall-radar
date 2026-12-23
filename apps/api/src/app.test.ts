@@ -458,7 +458,7 @@ describe('generated OpenAPI contract', () => {
   });
 
   it.each([
-    [200, ['fresh', 'stale']],
+    [200, ['fresh', 'partial', 'stale']],
     [404, ['collectionEventsNotAvailable', 'providerNotFound', 'serviceAreaNotFound']],
   ] as const)(
     'publishes named %s examples on the collection-events operation',

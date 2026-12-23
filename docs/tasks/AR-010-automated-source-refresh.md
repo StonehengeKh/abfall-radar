@@ -1,9 +1,13 @@
 # AR-010: Automated source refresh and year rollover
 
-- Status: **Phase 2 implemented, revision 11 awaiting independent review**. Phases 3–6 not started,
-  not merged, not deployed,
-  extension not published.
-- Revision 11 owner: Codex (implementation), separate independent review pending
+- Status: **In progress.** Phase 2 (household rule editions) was approved and committed as
+  `e3c2cfd`. Phase 3 (concurrent official calendar editions) was implemented on 2026-12-20, received
+  REQUEST_CHANGES on independent review the same day; its revision 1 (2026-12-21) and revision 2
+  (2026-12-22) each received REQUEST_CHANGES on closure review, and so did its revisions 3, 4 and 5;
+  revisions 6 and 7 received REQUEST_CHANGES on 2026-12-23. **Revision 8** awaits independent
+  review. Phases 4–6 have not started. The branch remains unmerged and undeployed.
+  The extension has not been published.
+- Phase 3 revisions 7–8 handoff (owner instruction, 2026-12-23) — Codex implements and Claude Code reviews independently. Earlier revisions used the opposite roles.
 - Branch: `feat/source-refresh-and-year-rollover`, from `main` at `20a1b89`
 - Decision: [ADR 0008](../decisions/0008-source-editions-and-refresh.md)
 
@@ -87,9 +91,208 @@ for exactly this.
 - Integration through domain, API, api-client, schedule-format, web and extension, preserving every
   existing setting, opt-in, weekday, district, language, appearance, calculated label and disclosure.
 
-### Phases 3–6 — not started
+### Phase 3 — revision 7 implemented, awaiting independent closure review
 
-3. Concurrent official ICS editions per area, and reconciliation with existing collections.
+- Every service area is one identity with one official ICS edition per published calendar
+  (`calendar-2026`, `calendar-2027`); 34 areas × 2 = 68 editions, every one read on 2026-12-20.
+- Only the editions that could speak about a range are read (declared period ± 31 days), plus the
+  editions deciding an entry that touches it, concurrently (at most four), each failing on its own.
+- Generic reconciliation over an in-process accepted ledger per area (revision 2): each entry's leading
+  statements ordered only by revision, disputes withheld as `invalid`, per-edition revision high-water
+  marks, cancellations that survive omission, omissions withheld until a statement resolves them,
+  bodies checked against their edition, redirects pinned to the approved path, every day decided from
+  one synchronous view before any date filter. See ADR 0008, "Official calendars are concurrent
+  editions" and "Authority, evidence and eligibility are three different things".
+- Horchheimer Höhe is available (its 2026 file is `ics-horch.-hoehe.ics`; label alias recorded);
+  Pfaffendorfer Höhe's three midnight `Gelber Sack` entries are reviewed all-day entries.
+- API: envelope validity, `coverage=complete|partial`, `meta.periods`; v1 default stays strict and
+  is verified against the frozen AR-009 validators.
+- Web and extension request partial coverage, initially present the first read run of days, name every other
+  period before the schedule (DE/EN/UK/RU), and no longer claim "nothing further published" for days
+  that were not read. Reminders name every collection due on a morning, once each.
+
+#### Revision 1 (2026-12-21), after REQUEST_CHANGES
+
+| Finding | Correction |
+| --- | --- |
+| 1 Critical — a combined reminder applied the curbside instruction to drop-off categories | Notifications are built from actions grouped by method, window and place; each action names its own categories; the disclosure names only calculated bins |
+| 2 A complete-looking file erased collections; cancellations were resurrected | Accepted state per edition: omissions withheld, high-water revisions, persistent cancellations, `edition-mismatch`, `redirect-off-path` |
+| 3 Reconciliation depended on the requested range | Lineage resolved across all accepted editions before filtering; neighbouring editions read within the spillover margin |
+| 4 A late response overwrote a newer cancellation in the extension | `meta.editions` evidence; the extension cache replaces only a superseded entry; refresh state stored once, inside the refresh |
+| 5 Floating timestamps matched the reviewed exception on a UTC host | Temporal values read from the property text; only explicit UTC date-times; `DURATION`, `RDATE`, `EXDATE`, `RECURRENCE-ID` refused |
+| 6 The web said "no collections" while showing a calculated one | Page heading and live region derived from official and calculated collections together, in four languages |
+
+Minor: `freshness` is cross-checked against `meta.periods` in the api-client; the `coverage=partial`
+description names its `422` and the new `invalid` meaning.
+
+#### Revision 2 (2026-12-22), after REQUEST_CHANGES on revision 1
+
+The closure review found one root cause behind six blockers: each layer took authority from whatever it
+held — a file's array order, a retained snapshot, a timer, the last response to arrive, a decision made
+before an await. Revision 2 separates authority (an ordered per-area ledger), evidence (each edition's
+current retrieval), and eligibility (display and notification), end to end. See ADR 0008, "Authority,
+evidence and eligibility are three different things".
+
+| Blocker | Correction |
+| --- | --- |
+| A — a drop-off-only category could still receive a curbside instruction | `meta.coverage.collectionModes` declares every type's modes; refused at the API schema, the api-client, the stored entry and, last, the reminder; an unstatable drop-off is left out alone instead of silencing the morning |
+| B — an unordered cancellation and confirmation were decided by array order | Leading statements ordered only by `SEQUENCE`, then `LAST-MODIFIED` stated on both sides; anything else is a dispute, `invalid`; repeated `UID`/`STATUS`/`SEQUENCE`/`LAST-MODIFIED`/`SUMMARY`/`LOCATION` refuse the edition |
+| C — an omission expired into "nothing scheduled"; a superseded date survived | Omission stays `invalid` until a statement resolves it; no timer; every day an entry touches takes the freshness of its deciding editions |
+| D — equal or incomparable evidence let the last response win | `orderSchedules`: replace, keep, or store the consensus of agreeing days; a losing response is never returned as live; legacy entries evicted, settings untouched |
+| E — a reminder decided before awaiting delivered a superseded decision | The decision — official due set, settings, shown-check, `notifications.create`, record — runs in one hold of the cache; a refused notification is not recorded |
+| F — the Pfaffendorfer Höhe exception matched without its place | Reviewed entries pin the exact `LOCATION`; missing, blank, qualified, other-case, other-area or repeated `LOCATION` is refused in UTC, Berlin and New York |
+
+Guarantees are process-local; durability of the ledger, high-water marks and cancellations is a Phase 4
+requirement, listed in ADR 0008.
+
+#### Revision 3 (2026-12-22), after REQUEST_CHANGES on revision 2
+
+The closure review of revision 2 found that a layer still lost something when two values agreed or a
+write failed, and still checked eligibility one await before the act. Revision 3 states nine invariants
+(I1–I9 in ADR 0008, "Revision 3 of Phase 3") and enforces each at every boundary it names. Every finding
+was first reproduced by a repository test failing on revision 2.
+
+| Finding | Correction |
+| --- | --- |
+| 1 Blocker — a drop-off-only category could still be told to go out at the kerb | A trusted collection policy in the domain (`collection-policy.ts`): hazardous waste and small electronics only at a drop-off, whatever a response declares; calculated household bins are residual and bio only (parity rules refuse anything else at the domain, the api-client and the API schema); enforced by the route before serialization, the extension's stored payload, the reminder per event before grouping, and the web's response invariants |
+| 1b — a contradictory appointment could direct someone to the wrong day or site | Shared appointment check: window in the source zone, starting on the event's source-local date, ordered at full precision, non-blank place; exact duplicate ids collapse, conflicting ones are refused (route, stored payload) or both dropped (reminder) — never chosen by order |
+| 2 — a cancellation disappeared when two agreeing statements had incomparable revisions | Ledger witnesses merge only at the same revision with the same content; the entry is settled only when every witness agrees (`settledOf`) |
+| 3 — an empty cache intersection kept a disputed positive | `decideEntry`: equal or crossed evidence records every disagreeing shared day as a dispute at the evidence join; a disputed day is presented `invalid` and lifted only by strictly newer evidence for that day |
+| 4 — storage errors returned a known loser as live or exposed a withdrawn fallback | Decisions storage refuses are kept as in-memory fences and answered from; a failed read with no fence fails closed; a refused write is a failure to the caller, never live data |
+| 5 — a durable withdrawal before submission was ignored | A per-area withdrawal epoch, advanced synchronously by the invalidation and compared immediately before `notifications.create` |
+| 6 — an alarm for disabled reminders still notified | `remindersEnabled` ends the run at the start and is part of the final check |
+| 7 — two alarms both submitted when recording failed | The morning is accepted in memory before creation, forgotten if creation is refused, recorded best effort and retried |
+| 8 — a neighbouring failure decided the API error | The status comes from the requested days only: `unavailable` (503) before `invalid` (502) before not published (422) |
+
+Also: ADR 0008 named the HTTP field `meta.evidence`; it is `meta.editions`. The extension's WXT env
+test now writes its `.env.production` fixture outside the package, so the Turbo hash the
+`turbo-env` test reads no longer moves while a build is in flight (closure review, parallel gate).
+
+Preserved and re-verified: the three Pfaffendorfer Höhe exceptions; 34 areas and 68 editions; the
+December 2026 / January 2027 continuity; complete and partial semantics; independent valid reminders;
+the empty-state fixes in four languages; the frozen AR-009 contract; Phase 2 household behaviour and
+provenance, including the six Neuendorf Monday cases; fingerprints and the review dates (2026-09-23);
+the approved source pins. The only public contract change is narrower: `WeekParityRule.even`/`odd`
+accept `residual` and `bio` only, which every published rule already satisfies.
+
+#### Revision 4 (2026-12-22)
+
+The closure review of revision 3 closed findings 1, 1b, 2, 6, 7 and 8 and reproduced the rest with real
+answers of one API process delivered to the built extension in disposable Chromium profiles. Every
+finding was first reproduced by a repository test failing on revision 3 with an assertion
+(`background/consistency.test.ts`: 33 of 39 cases fail on revision 3, all pass now; the six that pass on
+both are controls), and the reviewer's own browser and fake-browser drivers were replayed against both
+trees. The consistency model is described in ADR 0008, "Revision 4 of Phase 3".
+
+| Finding | Correction |
+| --- | --- |
+| 3 / A — two valid answers of one API process revived a cancelled collection, in one order | The cache keeps a claim per day (version 2) and decides every answer day by day before projecting it (`mergeAnswer`, `projectEntry`); an answer older than everything recorded adds nothing; revision 3 entries are converted, not evicted |
+| 4 / B — a refused read returned the known loser; a refused write was delivered live | An unreadable withdrawal marker is `unknown`, never permission; an answer that cannot be decided is kept pending and its key quarantined; a refused persist writes an `unpersisted` marker a restarted worker obeys; a refused write is reported as `withheld` (ADR 0008 I7) |
+| 5 / C — a withdrawn area still produced a calculated instruction | The withdrawal epoch is captured before the settings read; the area's withdrawal status (`withdrawn`, `unknown`) withholds every instruction, household bins included, until a fresh answer is stored durably |
+| D — the popup kept presenting the day the worker had just disputed | The typed failure `withheld` with its periods, ranked above any restore; a localized notice and a retry in four languages |
+| E — a gap hid independent later collections during an outage | Claims outside the first window are kept; the reminder restores its one target day; the popup projects onto today's range |
+| F — one notification combined two mornings, or said "tomorrow" after midnight | One target date from the official calendar's zone; household rules in another zone dropped; a run that crosses midnight is evaluated once more for the new date |
+| G — an area switch erased a recorded morning | Mornings recorded per area in one bounded list; the legacy key still written and honoured |
+
+Changed test expectations, each annotated where it changed: a withdrawn key's next answer now lifts
+the withdrawal once stored (was: stays withheld), and a refused cache write now fails the caller with
+`withheld` (was: delivered live); tests reading the stored entry follow its version 2 shape.
+
+Not changed: the API, its contract and the web app; the frozen AR-009 files. Preserved and re-verified
+as listed for revision 3.
+
+#### Revision 5 (2026-12-22)
+
+The closure review of revision 4 returned four blockers, each ending in a real Chromium notification. Each was
+reproduced first by a repository test failing on revision 4 with an assertion
+(`background/reconciliation.test.ts`: 20 of 38 cases fail on revision 4, all pass now; 18 pass on both and are
+controls), and the reviewer's browser drivers were replayed against both trees: the four wrong submissions occur on
+revision 4 and none on revision 5, with the legitimate ones intact. The architectural reassessment, the model and the
+rejected alternatives are in ADR 0008, "Revision 5 of Phase 3".
+
+| Blocker | Correction |
+| --- | --- |
+| 1 — a protected cancellation was released by an unrelated answer | A refused write records the decision's retrieval vectors in the marker; after a restart they supersede what disk holds; the marker is cleared only by a durable entry that holds those vectors or newer ones |
+| 2 — the older of two answers after one withdrawal became the new history | One store owns cache and markers under one hold; withdrawals have generations; the first durable answer starts the new history and every later one is joined with it |
+| 3 — agreement between incomparable answers manufactured authority | No evidence join: witnesses form an antichain, a day is presented only when every remaining witness states the same; disagreement persists until a superseding witness |
+| 4 — a collection moved twice was announced at every date | A newer retrieval supersedes everything an older one said, on every day; days only an older one spoke for wait for a covering answer |
+
+Replaced, not extended: `mergeAnswer`, per-day claims, evidence joins, fences, pending answers, `unpersisted`
+tokens and the gateway's own withdrawal set are gone; `schedule-knowledge.ts` (pure model) and the single store in
+`schedule-cache.ts` replace them. Cache entry version 3; released and revision 3 entries convert, revision 4's
+unreleased version 2 is dropped. Changed test expectations are listed with their justification in the revision 5
+report. Not changed: the API, its contract, the web app, the frozen AR-009 files.
+
+#### Revision 6 (2026-12-23)
+
+The closure review of revision 5 returned seven major findings. Each was reproduced on revision 5 before any change:
+by a repository test that fails there with an assertion (`background/closure-v5.test.ts`: 12 of 16 rows fail on
+revision 5; the 4 that pass there are a live control and three boundary rows — 8 witnesses, 9 without the last, and
+the second withdrawal one millisecond later), and in a disposable Chromium against the built extension, where every
+incorrect reminder and the missed one occur on revision 5 and none on revision 6, with every positive control
+announced. The architectural reassessment (A, B and C), the model and the rejected alternatives are in ADR 0008,
+"Revision 6 of Phase 3".
+
+| Finding | Correction |
+| --- | --- |
+| 1 — a failed comparison relaxed a refused cancellation's protection | Per-area record and guard; a refused decision is kept in the guard as stated and joined back, never replaced; reads retried once |
+| 2 — a refused contradiction at an equal retrieval stayed presentable after a restart | The guard holds the contradiction itself, so the restarted worker disputes the day |
+| 3 — one transient marker-read error left a cancellation volatile | A refused guard read is retried; persistently refused, the record still receives the decision behind its barrier |
+| 4 — a February correction was vetoed by a calendar that cannot affect the day | API `meta.basis` (additive): each day's calendars; supersession and blocking are per claim over its basis |
+| 5 — forgetting beyond the witness bound presented a superseded day | Compaction into an opaque witness that blocks and supersedes nothing; expiry keeps vectors; tested at 8, 9, 10 and 12 |
+| 6 — one occurrence id stated on two days was presented on both | Any identity stated differently disputes every day it appears on |
+| 7 — a second withdrawal at the recovery's instant counted as recovered | Random withdrawal identities, written blind to both items; a record is current only behind its guard's withdrawal |
+
+Also corrected: the ADR's revision 5 migration claim (released entries were dropped, not converted; revision 6 drops
+them deliberately and removes the released maps); a clock that ran ahead could make equal fresh answers expire at
+once; the November case (an answer that also read the next calendar) is preserved by a witness-level supersession
+rule; a recovery whose record write was refused is recovered from the guard after a restart. A cross-cutting matrix
+(7 scenarios × 12 storage-fault rows, expectations from an independent ledger reference) asserts exact outcomes for
+every single-boundary fault and states the total-failure limit. Changed: the API (`meta.basis`), the generated
+contract, `@abfall-radar/data-providers`, the api-client (optional `basis`, validated), and the extension store.
+Not changed: the web app's behaviour, the frozen AR-009 files. Changed test expectations are listed with their
+justification in `~/Downloads/AbfallRadar-AR-010-phase3-review-fixes-v6-2026-12-23.md`.
+
+#### Revision 7 (2026-12-23)
+
+The independent closure review reproduced six additional unsafe cases in Chromium.
+The replacement rules in [ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-3-revision-8)
+take precedence over the historical implementations above.
+
+| Case | Expected observable behaviour |
+| --- | --- |
+| A · Cross-edition correction | A narrow December or February answer supersedes November when the area snapshot advances. A covering read confirms the independent paper collection. |
+| B · Failed guard reads | A stored post-withdrawal cancellation still wins over an older answer in this worker and after restart. |
+| C · Split withdrawal | Restoring just 29 December never restores the earlier guard's 21 December or 7 January. |
+| D · Concurrent withdrawal | A held recovery cannot repopulate pending answers or clear the newer withdrawal, on success or failure. |
+| E · Both reads refused | Refuse presentation and persist a local quarantine with ordering evidence wherever a write succeeds. |
+| F · Linked dates | A dispute about one occurrence vetoes both dates through folding, expiry and restart. Strictly stronger evidence restores availability. |
+
+The initial inclusive window remains today through today + 90 calendar days. Both surfaces
+offer another 90 days per activation until the declared horizon, with loading, retry,
+completion and named gaps in German, English, Ukrainian and Russian. A new covering read
+replaces the preceding view. No manual year switch, extra scheduled job or change to
+household approval is required. The initial year boundary, additional pages, movements,
+interruptions, failures and positive controls are exercised in `collection-events.rollover.test.ts`,
+`closure-v6.test.ts`, `schedule-knowledge.test.ts` and `schedule-uncovered.test.tsx`.
+The original revision 5 reproductions remain in `closure-v5.test.ts`.
+
+#### Revision 8 (2026-12-23)
+
+Claude Code closed A–F and reproduced two failures after API restart. Recovery now
+uses the actual daily dependencies and retains source revision vetoes. See
+[ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-3-revision-8).
+
+- G — a missing historical file cannot silence independently confirmed February
+  dates. Retain cancellation and movement protection across worker restarts and
+  failed writes. See `closure-v7.test.ts`, `schedule-knowledge.test.ts`,
+  `official-schedule.test.ts` and `collection-events.rollover.test.ts`.
+- W — a covering expansion survives a smaller snapshot. Keep the existing view
+  on a used-clock regression and suppress older source publications. See
+  `schedule-uncovered.test.tsx` and `source-revisions.test.ts`.
+
+### Phases 4–6 — not started
+
 4. PostgreSQL, revision history, rollback, and API reads from storage.
 5. Configurable automated refresh, scheduled by GitHub Actions, including the December window.
 6. End-to-end verification and deployment readiness.
@@ -528,17 +731,19 @@ Revision 9 verification record:
   the window is truncated at the earliest unsafe day even when a healthy run follows it. The reviewer
   recorded this as an availability observation rather than a defect; narrowing is permitted and
   correctness comes first.
-- **The 2027 edition cannot yet be displayed.** Both applications clamp the shown window to the official
-  manifest's validity, which ends `2026-12-31`. The 2027 edition is served, checked and calculated
-  correctly, and is covered by tests, but no surface can reach it until Phase 3 integrates the 2027
-  calendars. Verified in-browser.
+- **The 2027 edition cannot yet be displayed.** Resolved in Phase 3: validity is the envelope of the
+  2026 and 2027 calendar editions, so both applications reach January 2027 (verified in-browser and
+  through the real extension reminder).
 - **December data.** 31 of 32 manifested areas publish official collections through 31.12.2026, while
   every 2027 calendar begins 2027-01-02 or later. Phase 3 must add rather than replace.
 - **`pfaffendorfer-hoehe` fails `timing-mode-mismatch` in both 2026 and 2027** — two `Gelber Sack`
   entries published as timed midnight events. A pre-existing live defect. The generic contract was
   **not** weakened; it is deferred to the official ICS phase, and one area's failure does not affect
-  any other.
+  any other. Resolved in Phase 3 by three pinned `reviewedAllDayEntries`, corroborated by the printed
+  guides for both years (18.12.26, 10.12.27, 31.12.27).
 - **Persistent storage must precede scheduled production refresh.** PostgreSQL is approved as the
   target, a free Neon pilot preferred; nothing is provisioned.
 - **`downloadItems.json` pagination remains undetermined** — it returns 8 of 34 and ignores every
-  paging parameter tried. Treated as corroboration, never as a dependency.
+  paging parameter tried. Treated as corroboration, never as a dependency. Determined in Phase 3: the
+  operator's own script also sends `pagedBlockID`; with it both listings page to 34 items. Still
+  corroboration only — no runtime dependency on it.

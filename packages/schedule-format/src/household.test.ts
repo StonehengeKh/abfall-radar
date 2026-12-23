@@ -799,8 +799,9 @@ describe('a second, unrelated provider', () => {
         editionId: 'other-2031',
         weekYear: 2031,
         coverage: { from: '2030-12-30', to: '2032-01-02' },
-        // The opposite assignment to the first provider's, and paper rather than the two bins.
-        parity: { even: 'paper', odd: 'green_waste' },
+        // The opposite assignment to the first provider's. A rule may name only the two household bins (revision 3:
+        // a calculated day is a curbside instruction), so generality is shown by the assignment and the zone.
+        parity: { even: 'residual', odd: 'bio' },
         replacements: [
           { nominalDate: '2031-07-02', actualDate: '2031-07-04', reason: 'Midsummer closure' },
         ],
@@ -812,9 +813,9 @@ describe('a second, unrelated provider', () => {
   it('calculates with no knowledge of the first municipality', () => {
     // ISO 2031-W26 is even, W27 odd, W28 even. The Wednesday of W27 is moved to the Friday.
     expect(listed(OTHER_RULES, OTHER_SETUP, '2031-06-25', '2031-07-09')).toEqual([
-      '2031-06-25 paper',
-      '2031-07-04 green_waste',
-      '2031-07-09 paper',
+      '2031-06-25 residual',
+      '2031-07-04 bio',
+      '2031-07-09 residual',
     ]);
   });
 
@@ -828,7 +829,7 @@ describe('a second, unrelated provider', () => {
    */
   it('produces nothing for a week-year it has no edition for, even inside the coverage window', () => {
     expect(listed(OTHER_RULES, OTHER_SETUP, '2031-12-24', '2032-01-02')).toEqual([
-      '2031-12-24 paper',
+      '2031-12-24 residual',
     ]);
   });
 });

@@ -35,12 +35,21 @@ export const WasteTypeSchema = z.enum([
   'small_electronics',
 ]);
 
-export const WeekParityRuleSchema = z.object({ even: WasteTypeSchema, odd: WasteTypeSchema }).meta({
-  id: 'WeekParityRule',
-  description:
-    'Which bin the operator empties in an even ISO calendar week and which in an odd one. Stated as data because it is a municipal rule, not a property of waste collection.',
-  examples: [{ even: 'bio', odd: 'residual' }],
-});
+/**
+ * The bins a household rule may name. A client turns a calculated day into a curbside instruction, so a rule naming a
+ * category accepted only at a drop-off would tell a household to put it outside. Narrower than `WasteTypeSchema` on
+ * purpose; the frozen AR-009 schema names the full vocabulary and still accepts every value this one does.
+ */
+export const HouseholdBinSchema = WasteTypeSchema.extract(['residual', 'bio']);
+
+export const WeekParityRuleSchema = z
+  .object({ even: HouseholdBinSchema, odd: HouseholdBinSchema })
+  .meta({
+    id: 'WeekParityRule',
+    description:
+      'Which bin the operator empties in an even ISO calendar week and which in an odd one. Stated as data because it is a municipal rule, not a property of waste collection. Only `residual` and `bio`: a calculated day is a curbside instruction, so no other category may be named.',
+    examples: [{ even: 'bio', odd: 'residual' }],
+  });
 
 export const CollectionDateReplacementSchema = z
   .object({

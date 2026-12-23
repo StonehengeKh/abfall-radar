@@ -9,6 +9,7 @@
 
 export * from './collection-day';
 export * from './collection-window';
+export * from './coverage';
 export * from './event-order';
 export * from './featured';
 export * from './format';
@@ -16,4 +17,5 @@ export * from './household';
 export * from './locale';
 export * from './messages';
 export * from './source-day';
+export * from './source-revisions';
 export * from './timestamp';

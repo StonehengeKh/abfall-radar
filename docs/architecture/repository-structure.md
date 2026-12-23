@@ -104,6 +104,16 @@ and owns the mapping between them, per [ADR 0004](../decisions/0004-extension-ap
 [the api-client boundary](#the-api-client-boundary) above. A diagram edge from the client to the
 domain would contradict both.
 
+**Rules every boundary must apply live in `domain`, and each boundary applies them itself.** Which way a
+category may be collected (`collection-policy.ts`: the trusted policy, the per-event appointment check,
+identity collapse and declared-coverage check) and how two timestamps compare (`timestamp.ts`) are
+domain rules, because the API route, the extension's stored payload and reminder, and the web's
+response invariants must agree on them exactly ([ADR 0008](../decisions/0008-source-editions-and-refresh.md),
+I8). The api-client does not apply them: it stays a structural transport without a domain edge, and
+its consumers run the domain rule at their own boundary. `@abfall-radar/domain/timestamp` is a second
+export of the domain package, free of imports, so `schedule-format`'s timestamp and source-day modules
+reach the comparator without loading zod and every schema.
+
 ## When a mapping becomes shared
 
 This section **explains and applies** the mandatory rule in
@@ -191,6 +201,45 @@ src/
 
 Do not create empty architectural layers. Add a folder when the first owned file exists.
 
+In `apps/extension`, worker state that outlives one call but not the worker — the cache's fenced
+decisions, submitted mornings, withdrawal epochs — lives in `src/storage/` beside the persistence it
+shadows, and each holder registers how to drop it with `src/storage/worker-memory.ts`, which the test
+setup uses to stand in for a restarted worker. `src/test/worker-world.ts` holds the shared world for
+worker-level tests: a scripted API, stored records and notification capture.
+
+### Calendar authority and browsing
+
+The provider's Node entry point owns municipal identity, admission, accepted revisions,
+cancellation and movement across files. The API returns a projection and a version of that
+area's accepted calendars. Snapshot membership belongs to one reader lifetime.
+`meta.basis` describes one day's dependencies at one instant. Optional source revisions
+link corrections across readers without exposing municipal UIDs. The browser-safe
+`source-revisions.ts` in `@abfall-radar/schedule-format` computes shared vetoes.
+It cannot grant coverage. Browser workspaces have no access to the ledger or parser.
+
+The extension gateway validates and admits answers. In `apps/extension/src/storage/` the
+responsibilities are divided as follows.
+
+- `cache-key.ts` isolates an origin, provider and service area. `schedule-knowledge.ts` orders
+  snapshots, preserves disputes and projects only supported dates. It also reads older
+  edition and basis evidence. Only a previously read destination can use a neighbouring
+  spillover to repair a cached date during an outage. It performs no I/O.
+- `schedule-cache.ts` serializes restore, admission, withdrawal and notification reads.
+  The record (`schedule-cache:<key>`) normally holds the entire decision. The guard
+  (`schedule-tombstones:<key>`, defined by `schedule-tombstone.ts`) protects a refused
+  write or a withdrawal. The same lineage check governs restore and recovery.
+  The worker keeps one transient expanded view for contradiction checks. Reminders use
+  the ordinary retained window and never depend on an open popup.
+- `withdrawal-epoch.ts` fences submission across awaits. `reminder-state.ts` bounds the
+  list of announced mornings. `src/test/schedule-store.ts` seeds and inspects stored data.
+
+The web controller and popup hook own the selected area and the current request.
+`@abfall-radar/schedule-format` owns the shared coverage rules and copy. The shared
+`CalendarMore` control in `@abfall-radar/ui` requests an end date and announces progress.
+It knows no provider, URL, edition or storage key. Both surfaces request a covering
+schedule and recalculate local household dates within confirmed periods.
+See [ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-3-revision-8).
+
 ## API composition
 
 `apps/api` is the shared HTTP boundary described in
@@ -256,6 +305,18 @@ person approved, and what the approval does not account for is the municipal ada
 publication and the other pinned evidence in `koblenz/household-verification.ts`. An adapter asks these
 questions and supplies its own approvals and boundaries; it does not re-implement them, and this is not
 a general provider framework ([ADR 0008](../decisions/0008-source-editions-and-refresh.md)).
+
+Official calendars are read per **edition** (`CollectionSourceManifest.editionId`, one published file each)
+and grouped by service area (`ServiceAreaSource`). `src/node/official-schedule.ts` reads only the editions that
+could speak about a range, and the editions deciding an entry that touches it, with bounded concurrency;
+`src/node/source-ledger.ts` owns each area's accepted state — the leading statements of every entry across
+its editions, and the only rules by which a retrieval may change them; and `src/node/edition-reconciliation.ts`
+resolves that state, with each edition's current retrieval, into one answer with a per-day coverage partition
+and each day's basis — the editions it depends on (`meta.basis`).
+All three are municipality-independent; `src/test/edition-world.ts` is the shared test harness that drives
+them through scripted retrievals and a controlled clock. A municipal adapter only
+declares its areas and editions (`koblenz/manifest.ts`). The rule that turns those periods into the one
+window a client presents is shared by both applications in `packages/schedule-format/src/coverage.ts`.
 
 Retrieval reads an exact allowlisted URL from a server-owned manifest. No request parameter, header, or
 body may reach it, so the server-controlled catalogue remains the whole security model rather than one

@@ -92,6 +92,12 @@ export interface ScheduleMessages {
     readonly untilDayStarts: string;
     /** Said when the schedule holds nothing further — never a zero, a negative, or an invented date. */
     readonly noFurtherDates: string;
+    /**
+     * The same absence when the shown period is not everything that was asked for: some later days could
+     * not be loaded or are not published yet, so "no further dates published" would be a claim about days
+     * nobody has read. This says only what is known.
+     */
+    readonly noFurtherDatesShown: string;
     /** No `days` label: that one agrees with its number, so `dayUnitLabel` produces it from `Intl`. */
     readonly hours: string;
     readonly minutes: string;
@@ -108,10 +114,30 @@ export interface ScheduleMessages {
     readonly oClock: string;
     readonly timeZone: string;
   };
+  readonly browse: Record<'more' | 'loaded' | 'loading' | 'retry' | 'failure' | 'end', string>;
   readonly waste: Record<WasteType, string>;
+  /**
+   * Requested days a schedule cannot present as complete, by why, each given the days as one formatted
+   * period. `unreadable`: the official calendar for them could not be loaded. `notPublished`: the operator
+   * publishes none yet. `notShown`: they were read, but follow days that were not, so they lie outside the
+   * one window presented as complete. Impersonal on purpose: both surfaces share it, and they address the
+   * reader differently.
+   */
+  readonly uncovered: Record<
+    'unreadable' | 'notPublished' | 'notShown',
+    (period: string) => string
+  >;
 }
 
 const de: ScheduleMessages = {
+  browse: {
+    more: 'Weitere Termine anzeigen',
+    loaded: 'Weitere Termine geladen.',
+    loading: 'Termine werden geladen …',
+    retry: 'Erneut versuchen',
+    failure: 'Weitere Termine konnten nicht geladen werden.',
+    end: 'Ende des veröffentlichten Kalenders',
+  },
   languageName: 'Deutsch',
   language: { label: 'Sprache' },
   appearance: { label: 'Darstellung', light: 'Hell', dark: 'Dunkel', system: 'System' },
@@ -151,6 +177,7 @@ const de: ScheduleMessages = {
     untilStart: 'bis zur Abholung',
     untilDayStarts: 'bis der Abfuhrtag beginnt',
     noFurtherDates: 'Keine weiteren Abfuhrtermine veröffentlicht',
+    noFurtherDatesShown: 'Im angezeigten Zeitraum keine weiteren Abfuhrtermine',
     hours: 'Std.',
     minutes: 'Min.',
   },
@@ -165,9 +192,25 @@ const de: ScheduleMessages = {
     hazardous: 'Schadstoffe',
     small_electronics: 'Elektrokleinteile',
   },
+  uncovered: {
+    unreadable: (period) =>
+      `Die offiziellen Termine für ${period} konnten gerade nicht geladen werden. Für diese Zeit wird nichts angezeigt.`,
+    notPublished: (period) =>
+      `Für ${period} hat der Betrieb noch keine offiziellen Termine veröffentlicht.`,
+    notShown: (period) =>
+      `Die Termine für ${period} werden nicht angezeigt, weil die Termine davor unvollständig sind.`,
+  },
 };
 
 const en: ScheduleMessages = {
+  browse: {
+    more: 'Show more collection dates',
+    loaded: 'More dates loaded.',
+    loading: 'Loading collection dates…',
+    retry: 'Try again',
+    failure: 'Could not load more dates.',
+    end: 'End of the published calendar',
+  },
   languageName: 'English',
   language: { label: 'Language' },
   appearance: { label: 'Appearance', light: 'Light', dark: 'Dark', system: 'System' },
@@ -207,6 +250,7 @@ const en: ScheduleMessages = {
     untilStart: 'until the collection',
     untilDayStarts: 'until the collection day starts',
     noFurtherDates: 'No further collection dates published',
+    noFurtherDatesShown: 'No further collection dates in the period shown',
     hours: 'hrs',
     minutes: 'min',
   },
@@ -221,9 +265,24 @@ const en: ScheduleMessages = {
     hazardous: 'Hazardous waste',
     small_electronics: 'Small electronics',
   },
+  uncovered: {
+    unreadable: (period) =>
+      `The official dates for ${period} could not be loaded right now. Nothing is shown for that time.`,
+    notPublished: (period) => `The operator has not published official dates for ${period} yet.`,
+    notShown: (period) =>
+      `The dates for ${period} are not shown, because the dates before them are incomplete.`,
+  },
 };
 
 const uk: ScheduleMessages = {
+  browse: {
+    more: 'Показати наступні дати',
+    loaded: 'Наступні дати завантажено.',
+    loading: 'Завантажуємо дати…',
+    retry: 'Спробувати ще раз',
+    failure: 'Не вдалося завантажити наступні дати.',
+    end: 'Кінець опублікованого календаря',
+  },
   languageName: 'Українська',
   language: { label: 'Мова' },
   appearance: { label: 'Оформлення', light: 'Світле', dark: 'Темне', system: 'Системне' },
@@ -263,6 +322,7 @@ const uk: ScheduleMessages = {
     untilStart: 'до вивезення',
     untilDayStarts: 'до початку дня вивезення',
     noFurtherDates: 'Подальші дати вивезення не опубліковані',
+    noFurtherDatesShown: 'У показаному періоді подальших дат вивезення немає',
     hours: 'год',
     minutes: 'хв',
   },
@@ -277,9 +337,23 @@ const uk: ScheduleMessages = {
     hazardous: 'Небезпечні відходи',
     small_electronics: 'Дрібна електроніка',
   },
+  uncovered: {
+    unreadable: (period) =>
+      `Офіційні дати на ${period} зараз не вдалося завантажити. За цей час нічого не показано.`,
+    notPublished: (period) => `Оператор ще не опублікував офіційних дат на ${period}.`,
+    notShown: (period) => `Дати на ${period} не показано, бо дати перед ними неповні.`,
+  },
 };
 
 const ru: ScheduleMessages = {
+  browse: {
+    more: 'Показать следующие даты',
+    loaded: 'Следующие даты загружены.',
+    loading: 'Загружаем даты…',
+    retry: 'Попробовать ещё раз',
+    failure: 'Не удалось загрузить следующие даты.',
+    end: 'Конец опубликованного календаря',
+  },
   languageName: 'Русский',
   language: { label: 'Язык' },
   appearance: { label: 'Оформление', light: 'Светлое', dark: 'Тёмное', system: 'Системное' },
@@ -319,6 +393,7 @@ const ru: ScheduleMessages = {
     untilStart: 'до вывоза',
     untilDayStarts: 'до начала дня вывоза',
     noFurtherDates: 'Дальнейшие даты вывоза не опубликованы',
+    noFurtherDatesShown: 'В показанном периоде дальнейших дат вывоза нет',
     hours: 'ч',
     minutes: 'мин',
   },
@@ -332,6 +407,12 @@ const ru: ScheduleMessages = {
     christmas_tree: 'Ёлка',
     hazardous: 'Опасные отходы',
     small_electronics: 'Мелкая электроника',
+  },
+  uncovered: {
+    unreadable: (period) =>
+      `Официальные даты на ${period} сейчас не удалось загрузить. За это время ничего не показано.`,
+    notPublished: (period) => `Оператор ещё не опубликовал официальные даты на ${period}.`,
+    notShown: (period) => `Даты на ${period} не показаны, потому что даты перед ними неполные.`,
   },
 };
 

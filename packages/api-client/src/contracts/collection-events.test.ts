@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   COLLECTION_EVENTS_BODY,
   CURBSIDE_EVENT,
+  coverageOf,
   MOBILE_DROP_OFF_EVENT,
   mutableCopy,
 } from '../test/response-fixtures';
@@ -213,6 +214,38 @@ describe('CollectionEventListResponseSchema', () => {
   });
 });
 
+describe('the per-day basis', () => {
+  const withBasis = (basis: unknown) => ({
+    ...mutableCopy(COLLECTION_EVENTS_BODY),
+    meta: { ...mutableCopy(COLLECTION_EVENTS_BODY.meta), basis },
+  });
+  const { range } = COLLECTION_EVENTS_BODY.meta;
+  const ids = COLLECTION_EVENTS_BODY.meta.editions.map((edition) => edition.id);
+
+  it('accepts a response from a server that does not send it', () => {
+    const parsed = CollectionEventListResponseSchema.parse(COLLECTION_EVENTS_BODY);
+
+    expect('basis' in COLLECTION_EVENTS_BODY.meta).toBe(false);
+    expect(parsed.meta.basis).toBeUndefined();
+  });
+
+  it('keeps a basis that partitions the range and names only calendars of the response', () => {
+    const basis = [{ from: range.from, to: range.to, editions: ids }];
+
+    expect(CollectionEventListResponseSchema.parse(withBasis(basis)).meta.basis).toEqual(basis);
+  });
+
+  it.each([
+    ['a gap', [{ from: range.from, to: range.from, editions: ids }]],
+    ['an unknown calendar', [{ from: range.from, to: range.to, editions: ['calendar-1999'] }]],
+    ['a calendar named twice', [{ from: range.from, to: range.to, editions: [...ids, ...ids] }]],
+    ['no calendar behind a day that was read', [{ from: range.from, to: range.to, editions: [] }]],
+    ['an empty list', []],
+  ])('rejects %s', (_reason, basis) => {
+    expect(CollectionEventListResponseSchema.safeParse(withBasis(basis)).success).toBe(false);
+  });
+});
+
 /**
  * Coverage and events are two halves of one claim, and they have to agree.
  *
@@ -234,7 +267,7 @@ describe('the agreement between coverage and events', () => {
     body.data = events;
     body.meta = {
       ...mutableCopy(COLLECTION_EVENTS_BODY.meta),
-      coverage: { wasteTypes },
+      coverage: coverageOf(wasteTypes),
     };
 
     return body;
@@ -332,4 +365,186 @@ describe('the agreement between coverage and events', () => {
     expect(parsed.success).toBe(true);
     expect(parsed.success && 'somethingNew' in parsed.data).toBe(false);
   });
+});
+
+/**
+ * How each declared type is collected, and the events that contradict it.
+ *
+ * A reminder turns `collectionMode` into an instruction. The closure review of Phase 3 revision 1 showed a
+ * response with `wasteType: 'hazardous'` and `collectionMode: 'curbside'` passing this boundary and ending as
+ * "put it out tonight" for a category the source accepts only at a staffed drop-off. The source now declares the
+ * modes of every type it publishes, and an event outside its declaration refuses the response.
+ */
+describe('the agreement between declared collection modes and events', () => {
+  const curbside = (wasteType: string) => ({
+    ...CURBSIDE_EVENT,
+    id: `koblenz-servicebetrieb-koblenz-stadtmitte-${wasteType}-2026-08-14-9f2c1d7ab3e45608`,
+    wasteType,
+  });
+  const bodyWith = (events: unknown[], coverage: unknown): Record<string, unknown> => {
+    const body = mutableCopy(COLLECTION_EVENTS_BODY);
+
+    body.data = events;
+    body.meta = { ...mutableCopy(COLLECTION_EVENTS_BODY.meta), coverage };
+
+    return body;
+  };
+  const DECLARED = coverageOf(['paper', 'hazardous', 'small_electronics']);
+
+  it.each(['hazardous', 'small_electronics'])(
+    'refuses %s published as a curbside collection, at that event’s own mode',
+    (wasteType) => {
+      const parsed = CollectionEventListResponseSchema.safeParse(
+        bodyWith([curbside(wasteType)], DECLARED),
+      );
+
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.map((issue) => issue.path.join('.'))).toEqual([
+        'data.0.collectionMode',
+      ]);
+    },
+  );
+
+  it('refuses a drop-off for a type declared as curbside only', () => {
+    expect(
+      CollectionEventListResponseSchema.safeParse(
+        bodyWith([{ ...MOBILE_DROP_OFF_EVENT, wasteType: 'paper' }], DECLARED),
+      ).success,
+    ).toBe(false);
+  });
+
+  it('accepts a type declared with both modes in either mode', () => {
+    const both = {
+      wasteTypes: ['hazardous'],
+      collectionModes: [{ wasteType: 'hazardous', modes: ['curbside', 'mobile_drop_off'] }],
+    };
+
+    expect(
+      CollectionEventListResponseSchema.safeParse(
+        bodyWith([curbside('hazardous'), MOBILE_DROP_OFF_EVENT], both),
+      ).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ['no declaration at all, as an older server sends', { wasteTypes: ['paper'] }],
+    ['a declared type with no modes', { ...coverageOf(['paper']), collectionModes: [] }],
+    [
+      'a mode list with no mode',
+      { wasteTypes: ['paper'], collectionModes: [{ wasteType: 'paper', modes: [] }] },
+    ],
+    [
+      'a mode listed twice',
+      {
+        wasteTypes: ['paper'],
+        collectionModes: [{ wasteType: 'paper', modes: ['curbside', 'curbside'] }],
+      },
+    ],
+    [
+      'one type declared twice',
+      {
+        wasteTypes: ['paper'],
+        collectionModes: [
+          { wasteType: 'paper', modes: ['curbside'] },
+          { wasteType: 'paper', modes: ['mobile_drop_off'] },
+        ],
+      },
+    ],
+    [
+      'modes for a type not declared',
+      {
+        wasteTypes: ['paper'],
+        collectionModes: [
+          { wasteType: 'paper', modes: ['curbside'] },
+          { wasteType: 'hazardous', modes: ['mobile_drop_off'] },
+        ],
+      },
+    ],
+    [
+      'declarations out of order',
+      {
+        wasteTypes: ['paper', 'hazardous'],
+        collectionModes: [
+          { wasteType: 'hazardous', modes: ['mobile_drop_off'] },
+          { wasteType: 'paper', modes: ['curbside'] },
+        ],
+      },
+    ],
+    [
+      'an unknown mode',
+      { wasteTypes: ['paper'], collectionModes: [{ wasteType: 'paper', modes: ['kerbside'] }] },
+    ],
+  ])('refuses %s, even with no events', (_case, coverage) => {
+    expect(CollectionEventListResponseSchema.safeParse(bodyWith([], coverage)).success).toBe(false);
+  });
+});
+
+describe('area snapshot', () => {
+  const { editions } = COLLECTION_EVENTS_BODY.meta;
+  const parse = (snapshot: unknown) =>
+    CollectionEventListResponseSchema.safeParse({
+      ...COLLECTION_EVENTS_BODY,
+      meta: { ...COLLECTION_EVENTS_BODY.meta, snapshot },
+    });
+  it('admits additional accepted calendars without assigning those calendars to this range', () => {
+    const snapshot = [...editions, { id: 'earlier', retrievedAt: '2026-01-01T10:00:00Z' }];
+    expect(parse(snapshot).data?.meta.snapshot).toEqual(snapshot);
+  });
+  it('rejects repeated, absent or inconsistent contributors', () => {
+    for (const vector of [
+      [],
+      [...editions, ...editions],
+      editions.slice(1),
+      editions.map((e) => ({ ...e, retrievedAt: '2025-01-01T00:00:00Z' })),
+    ])
+      expect(parse(vector).success).toBe(false);
+  });
+});
+
+describe('optional revision evidence', () => {
+  const { data, meta } = COLLECTION_EVENTS_BODY;
+  const basis = [{ ...meta.range, editions: meta.editions.map((e) => e.id) }];
+  const statement = {
+    key: '0123456789abcdef',
+    sequence: 1,
+    modified: null,
+    cancelled: false,
+    ids: data.map((e) => e.id),
+  };
+  const accepts = (extra: Record<string, unknown>) =>
+    CollectionEventListResponseSchema.safeParse({
+      data,
+      meta: { ...meta, basis, snapshot: meta.editions, revisions: [statement], ...extra },
+    }).success;
+  it('accepts a source revision without a modification time', () => expect(accepts({})).toBe(true));
+  it.each([
+    { sequence: -1 },
+    { sequence: 1.5 },
+    { modified: 'today' },
+    { key: 'uid' },
+    { ids: [] },
+    { ids: [data[0].id, data[0].id] },
+    { cancelled: true },
+  ])('rejects invalid or incomplete statements %j', (delta) => {
+    expect(accepts({ revisions: [{ ...statement, ...delta }] })).toBe(false);
+  });
+  it('never accepts a spillover for a fully served day', () => {
+    expect(accepts({ spillovers: [data[0]] })).toBe(false);
+  });
+});
+
+it('rejects confirmations contradicted by their own source metadata', () => {
+  const { data, meta } = COLLECTION_EVENTS_BODY;
+  const positive = {
+    key: '0123456789abcdef',
+    sequence: 1,
+    modified: null,
+    cancelled: false,
+    ids: data.map((e) => e.id),
+  };
+  const accepts = (revisions: unknown[]) =>
+    CollectionEventListResponseSchema.safeParse({ data, meta: { ...meta, revisions } }).success;
+  expect(accepts([{ ...positive, extension: 'additive' }])).toBe(true);
+  expect(accepts([positive, { ...positive, cancelled: true }])).toBe(false);
+  expect(accepts([positive, { ...positive, ids: ['a different date'] }])).toBe(false);
 });

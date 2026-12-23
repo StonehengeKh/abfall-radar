@@ -79,6 +79,33 @@ describe('household rules read from the API', () => {
     );
   });
 
+  /*
+   * Closure review of Phase 3 revision 2, finding 1: a household calculation becomes a curbside instruction, so its
+   * rule may name only a bin a household puts out. Changing one value to a drop-off category turned hazardous waste
+   * into "put it out tonight".
+   */
+  it.each([
+    'hazardous',
+    'small_electronics',
+    'paper',
+    'yellow_bag',
+    'green_waste',
+    'christmas_tree',
+  ])('refuses a parity rule naming %s, which is not a household bin', (wasteType) => {
+    expect(parse(edition({ parity: { even: wasteType, odd: 'residual' } }), arriving).success).toBe(
+      false,
+    );
+    expect(
+      parse(edition(), edition({ ...arriving, parity: { even: 'bio', odd: wasteType } })).success,
+    ).toBe(false);
+  });
+
+  it('keeps both bins on either parity', () => {
+    expect(parse(edition({ parity: { even: 'residual', odd: 'bio' } }), arriving).success).toBe(
+      true,
+    );
+  });
+
   it('refuses a response carrying no editions at all', () => {
     expect(parse().success).toBe(false);
   });

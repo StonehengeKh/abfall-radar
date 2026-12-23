@@ -4,6 +4,7 @@ import { parseApiBaseUrl } from './base-url';
 import {
   type CollectionEventListResponse,
   CollectionEventListResponseSchema,
+  isUsablePeriod,
   type ScheduleRange,
 } from './contracts/collection-events';
 import {
@@ -72,6 +73,12 @@ export interface CollectionEventsQuery extends RequestOptions {
   readonly providerId: string;
   readonly serviceAreaId: string;
   readonly range: ScheduleRange;
+  /**
+   * What a successful answer must promise about the range. `complete` (the server's default) answers only
+   * when every day was covered and read; `partial` also answers when some days were not, and says which in
+   * `meta.periods`. Omitted, nothing is sent and the server's default applies.
+   */
+  readonly coverage?: 'complete' | 'partial';
 }
 
 export interface ApiClient {
@@ -124,8 +131,12 @@ const failure = <Data>(value: ApiFailure): ApiResult<Data> => ({ ok: false, fail
  */
 const answersRequest = (
   response: CollectionEventListResponse,
-  { providerId, serviceAreaId, range }: CollectionEventsIdentity,
+  { providerId, serviceAreaId, range, coverage }: CollectionEventsIdentity,
 ): boolean =>
+  // A strict request promised a complete range. A period that is not usable in the answer means the server
+  // did not honour what was asked, and the absence of events on those days would read as "nothing scheduled".
+  (coverage === 'partial' ||
+    response.meta.periods.every((period) => isUsablePeriod(period.state))) &&
   response.meta.provider.id === providerId &&
   response.meta.serviceArea.id === serviceAreaId &&
   response.meta.range.from === range.from &&
@@ -174,6 +185,7 @@ interface CollectionEventsIdentity {
   readonly providerId: string;
   readonly serviceAreaId: string;
   readonly range: ScheduleRange;
+  readonly coverage: 'complete' | 'partial' | undefined;
 }
 
 /**
@@ -421,8 +433,12 @@ export const createApiClient = ({
       );
     },
 
-    async listCollectionEvents({ providerId, serviceAreaId, range, ...options }) {
+    async listCollectionEvents({ providerId, serviceAreaId, range, coverage, ...options }) {
       const query = new URLSearchParams({ from: range.from, to: range.to });
+
+      if (coverage !== undefined) {
+        query.set('coverage', coverage);
+      }
 
       /**
        * The identity check runs **here**, at the transport boundary, so nothing downstream ever holds a
@@ -437,7 +453,7 @@ export const createApiClient = ({
         `${API_V1_PREFIX}/providers/${encodeURIComponent(providerId)}/service-areas/${encodeURIComponent(serviceAreaId)}/collection-events?${query.toString()}`,
         CollectionEventListResponseSchema,
         options,
-        (data) => answersRequest(data, { providerId, serviceAreaId, range }),
+        (data) => answersRequest(data, { providerId, serviceAreaId, range, coverage }),
       );
     },
   };

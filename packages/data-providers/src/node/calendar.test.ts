@@ -189,6 +189,7 @@ describe('structural rejection', () => {
   });
 
   it('rejects a body that is not a calendar at all', () => {
-    expectFailure('<html><body>Not a calendar</body></html>', 'zone-missing');
+    // Refused by the framing check before any property is read: no `VCALENDAR` opens or closes it.
+    expectFailure('<html><body>Not a calendar</body></html>', 'calendar-incomplete');
   });
 });

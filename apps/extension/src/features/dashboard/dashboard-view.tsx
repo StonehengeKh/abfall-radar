@@ -3,16 +3,21 @@ import {
   deriveSourceToday,
   featuredCollection,
   formatCalendarDate,
+  formatCalendarPeriod,
   formatInstant,
   formatNameList,
   type HouseholdScheduleResult,
+  inGap,
   listedCollections,
   orderEvents,
   toCollectionEvent,
+  uncoveredNotice,
 } from '@abfall-radar/schedule-format';
 import {
+  CalendarMore,
   CountdownPanelAt,
   EventRow,
+  type LoadCalendar,
   NextCollectionCard,
   ProvenanceCard,
   type ScheduleView as SharedScheduleView,
@@ -53,6 +58,7 @@ import {
 
 export interface DashboardViewProps {
   readonly view: ScheduleView;
+  readonly loadMore?: LoadCalendar;
   readonly visibleWasteTypes: WasteType[];
   readonly onOpenSettings: () => void;
   readonly onRetry: () => void;
@@ -271,6 +277,8 @@ const announcementFor = (messages: Messages, view: ScheduleView): string => {
       return messages.announcements.cached[view.reason];
     case 'range_not_covered':
       return messages.announcements.rangeNotCovered;
+    case 'withheld':
+      return messages.announcements.withheld;
     case 'error':
       return messages.announcements.error;
   }
@@ -288,6 +296,7 @@ const failureMessage = (
     case 'timeout':
     case 'cancelled':
     case 'invalid_response':
+    case 'withheld':
     case 'unsupported_message':
       return messages.failures[failure.kind];
     case 'problem':
@@ -319,6 +328,7 @@ const EmptyPanel = ({
 export const DashboardView = ({
   view,
   visibleWasteTypes,
+  loadMore,
   onOpenSettings,
   onRetry,
   household = null,
@@ -375,6 +385,46 @@ export const DashboardView = ({
         title={messages.dashboard.rangeNotCoveredTitle}
         description={messages.dashboard.rangeNotCoveredBody}
       />,
+    );
+  }
+
+  if (view.kind === 'withheld') {
+    return shell(
+      <section
+        className="rounded-ar-xl border border-ar-border bg-ar-surface p-5"
+        data-testid="withheld-notice"
+      >
+        <p className="flex items-center gap-2 font-semibold">
+          <AlertTriangle size={18} aria-hidden="true" />
+          {messages.dashboard.withheldTitle}
+        </p>
+        <p className="mt-2 text-sm text-ar-text-muted">{messages.dashboard.withheldBody}</p>
+        {/*
+          A storage refusal and a local dispute also reach this view. Neither proves an upstream outage.
+        */}
+        <div className="mt-3 flex flex-col gap-1.5">
+          {view.periods
+            .map((period) =>
+              period.state === 'not_published'
+                ? uncoveredNotice(messages, locale, period)
+                : messages.dashboard.unverifiedPeriod(
+                    formatCalendarPeriod(locale, period.from, period.to),
+                  ),
+            )
+            .map((line) => (
+              <StatusLine icon={<AlertTriangle size={13} />} key={line} tone="warning">
+                {line}
+              </StatusLine>
+            ))}
+        </div>
+        <button
+          type="button"
+          className="mt-4 min-h-11 w-full rounded-ar-md border border-ar-border bg-ar-surface px-4 py-3 text-sm font-semibold transition hover:border-ar-text-muted focus-visible:outline-ar-focus motion-reduce:transition-none"
+          onClick={onRetry}
+        >
+          {messages.dashboard.retry}
+        </button>
+      </section>,
     );
   }
 
@@ -436,7 +486,9 @@ export const DashboardView = ({
       : household.collections
           .filter(
             (collection) =>
-              collection.date >= displayRange.from && collection.date <= displayRange.to,
+              collection.date >= displayRange.from &&
+              collection.date <= displayRange.to &&
+              (view.kind !== 'live' || !inGap(collection.date, view.uncovered)),
           )
           .map((collection) => toCollectionEvent(collection, provenance.areaName));
   const ordered = orderEvents([
@@ -448,6 +500,11 @@ export const DashboardView = ({
     sourceToday: today.date,
     timeZone: provenance.timeZone,
     range: displayRange,
+    // Fewer days than were asked for, live or restored: nothing beyond them may be called unpublished.
+    incomplete:
+      displayRange.to < provenance.validity.to ||
+      (view.kind === 'live' && view.uncovered.length > 0) ||
+      (view.kind === 'cached' && view.coverage === 'partial'),
     source: {
       name: provenance.sourceName,
       attribution: provenance.attribution,
@@ -493,6 +550,25 @@ export const DashboardView = ({
         </section>
       ) : null}
 
+      {view.kind === 'live' && view.uncovered.length > 0 ? (
+        <section
+          className="flex flex-col gap-1.5 rounded-ar-md border border-ar-border bg-ar-surface p-3"
+          data-testid="uncovered-notice"
+        >
+          {/*
+            Before the schedule, so a reader learns that January could not be loaded before reading an
+            empty January as "nothing scheduled". Each period names its own days and its own reason.
+          */}
+          {view.uncovered
+            .map((period) => uncoveredNotice(messages, locale, period))
+            .map((line) => (
+              <StatusLine icon={<AlertTriangle size={13} />} key={line} tone="warning">
+                {line}
+              </StatusLine>
+            ))}
+        </section>
+      ) : null}
+
       <CountdownPanelAt locale={locale} messages={messages} now={now} view={schedule} />
 
       {featured === null ? (
@@ -529,6 +605,15 @@ export const DashboardView = ({
         </section>
       )}
 
+      {loadMore && view.kind === 'live' && (
+        <CalendarMore
+          through={view.uncovered.reduce((max, p) => (p.to > max ? p.to : max), displayRange.to)}
+          until={provenance.validity.to}
+          uncovered={view.uncovered}
+          messages={messages}
+          load={loadMore}
+        />
+      )}
       <ProvenanceCard locale={locale} messages={messages} view={schedule} />
 
       {householdNotices.length > 0 && (

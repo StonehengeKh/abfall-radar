@@ -151,3 +151,39 @@ describe('drop-off window order and date/zone consistency', () => {
     });
   });
 });
+
+/**
+ * Revision 3 of Phase 3, finding 1: which way a category may be collected is a fact this service knows, not one a
+ * response may state about itself. A response that declares curbside hazardous waste or small electronics, and
+ * carries such an event, is self-consistent and passes transport validation — and is still refused here.
+ */
+describe('the trusted collection policy, which a response cannot override by declaring it', () => {
+  const selfAuthorizing = {
+    ...inRange,
+    coverage: {
+      wasteTypes: ['paper', 'hazardous', 'small_electronics'],
+      collectionModes: [
+        { wasteType: 'paper', modes: ['curbside'] },
+        { wasteType: 'hazardous', modes: ['curbside', 'mobile_drop_off'] },
+        { wasteType: 'small_electronics', modes: ['curbside', 'mobile_drop_off'] },
+      ],
+    },
+  };
+
+  it.each(['hazardous', 'small_electronics'])(
+    'refuses a curbside %s collection the response itself declares',
+    (wasteType) => {
+      const kerb = curbside({ id: `${wasteType}-2026-08-14`, wasteType, title: 'Schadstoffe' });
+
+      expect(checkEventResponse(events([curbside(), kerb], selfAuthorizing), capability)).toEqual(
+        INVALID_EVENTS,
+      );
+    },
+  );
+
+  it('still accepts the same declaration when every event keeps to the policy', () => {
+    expect(
+      checkEventResponse(events([curbside(), dropOff()], selfAuthorizing), capability),
+    ).toEqual({ kind: 'accepted' });
+  });
+});

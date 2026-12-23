@@ -1,5 +1,5 @@
 import type { CollectionEvent } from '@abfall-radar/domain';
-import type { IsoDate } from '@abfall-radar/schedule-format';
+import type { CoveragePeriod, IsoDate } from '@abfall-radar/schedule-format';
 import type {
   ApiFailure,
   City,
@@ -150,7 +150,13 @@ export type AreasState =
 export interface AcceptedSchedule {
   readonly selection: Selection;
   readonly sourceToday: IsoDate;
+  /**
+   * Initially the first confirmed run. During browsing, the envelope of
+   * confirmed runs, excluding every hole named in uncovered.
+   */
   readonly range: ScheduleRange;
+  /** Hidden requested days, including internal holes during browsing. */
+  readonly uncovered: readonly CoveragePeriod[];
   readonly meta: CollectionEventMeta;
   /** Ordered by the total event order. */
   readonly events: readonly CollectionEvent[];

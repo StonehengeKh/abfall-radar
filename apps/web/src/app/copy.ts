@@ -40,7 +40,43 @@ export const failureMessage = (
  * failure is named rather than summarised away, so a recovery attempt that failed under
  * `range_not_covered` and an unavailable source date are both announced instead of being silent.
  */
-export const announcementMessage = (messages: Messages, view: AppViewState): string => {
+/**
+ * The heading, body and announcement for a view, derived from what the page actually shows.
+ *
+ * A view is `empty` when the **official** response has no collection in it, which is not the same as the page
+ * showing none: calculated household collections are listed beside the official ones. So the copy is decided
+ * from both, together with whether every requested day could be read:
+ *
+ * | official | calculated shown | every day read | copy                         |
+ * | -------- | ---------------- | -------------- | ---------------------------- |
+ * | some     | any              | any            | the state's own (`live`)     |
+ * | none     | some             | yes            | `calculatedOnly`             |
+ * | none     | some             | no             | `calculatedOnlyIncomplete`   |
+ * | none     | none             | yes            | `empty`                      |
+ * | none     | none             | no             | `emptyIncomplete`            |
+ *
+ * Missing official coverage is never hidden by calculated dates: the incomplete variants keep pointing at the
+ * notice that names the unread days.
+ */
+export const stateCopy = (messages: Messages, view: AppViewState, calculatedVisible = 0) => {
+  if (view.kind !== 'empty') {
+    return messages.states[view.kind];
+  }
+
+  const incomplete = view.schedule.uncovered.length > 0;
+
+  if (calculatedVisible > 0) {
+    return incomplete ? messages.calculatedOnlyIncomplete : messages.calculatedOnly;
+  }
+
+  return incomplete ? messages.emptyIncomplete : messages.states.empty;
+};
+
+export const announcementMessage = (
+  messages: Messages,
+  view: AppViewState,
+  calculatedVisible = 0,
+): string => {
   if (view.kind === 'needs_selection' && view.notice !== null) {
     return messages.notices[view.notice];
   }
@@ -56,7 +92,7 @@ export const announcementMessage = (messages: Messages, view: AppViewState): str
     )}`;
   }
 
-  return messages.states[view.kind].announcement;
+  return stateCopy(messages, view, calculatedVisible).announcement;
 };
 
 /** Only a validated Problem Details response carries an identifier worth showing. */

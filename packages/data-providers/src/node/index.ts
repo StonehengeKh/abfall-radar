@@ -8,6 +8,7 @@
  */
 export * from './calendar';
 export * from './dependencies';
+export * from './edition-reconciliation';
 export * from './event-identity';
 export * from './koblenz/household-rules';
 export * from './koblenz/household-verification';
@@ -15,5 +16,6 @@ export * from './koblenz/manifest';
 export * from './koblenz/provider';
 export * from './koblenz/summary-mapping';
 export * from './normalize';
+export * from './official-schedule';
 export * from './retrieval';
 export * from './source-cache';
