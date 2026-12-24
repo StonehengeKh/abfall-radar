@@ -14,7 +14,9 @@ import { householdCode, householdKey, planHousehold, storedHousehold } from './h
 import { registration } from './registration';
 import { compareRelease, publish, type Resource, readHead } from './store';
 
-type Target = { kind: 'area'; source: CalendarSource; edition?: string } | { kind: 'household' };
+export type Target =
+  | { kind: 'area'; source: CalendarSource; edition?: string }
+  | { kind: 'household' };
 const all: Target[] = [
   { kind: 'household' },
   ...registration.areas.map((area) => ({
@@ -42,7 +44,7 @@ export const selectTargets = (args: string[]): Target[] => {
   throw Error('Expected --household, --area <registered ID> [--edition <registered ID>] or --all.');
 };
 
-const details = (resources: Resource[]) =>
+export const details = (resources: Resource[]) =>
   resources.map((r) => ({
     id: r.id,
     status: r.status,
@@ -50,6 +52,9 @@ const details = (resources: Resource[]) =>
     pending: r.pending,
     attemptedAt: r.attemptedAt,
     nextDue: r.nextDue,
+    retryAt: r.retryAt ?? null,
+    retryAfter: r.retryAfter ?? null,
+    failures: r.failures ?? 0,
     checkedAt: r.accepted?.checkedAt ?? null,
     coverageAt: r.accepted?.coverageAt ?? null,
     acceptedHash: r.accepted?.content ?? null,
@@ -57,7 +62,7 @@ const details = (resources: Resource[]) =>
     checks: r.checks,
   }));
 
-const householdCoverage = (
+export const householdCoverage = (
   editions:
     | typeof registration.household.definition.editions
     | ReturnType<typeof storedHousehold>['rules']['editions'],
@@ -91,6 +96,8 @@ export const inspectSource = async (pool: Pool, target: Target, clock: Clock) =>
       : [];
   return {
     ...key,
+    attention:
+      status !== 'current' || !!head?.resources.some((r) => r.pending || r.status === 'failed'),
     declaration: {
       status,
       active: head?.declaration?.revision ?? null,

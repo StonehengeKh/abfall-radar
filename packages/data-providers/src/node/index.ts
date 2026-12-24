@@ -8,8 +8,10 @@
  */
 export * from './calendar';
 export * from './dependencies';
+export * from './discovery';
 export * from './edition-reconciliation';
 export * from './event-identity';
+export * from './koblenz/discovery';
 export * from './koblenz/household-rules';
 export * from './koblenz/household-verification';
 export * from './koblenz/manifest';

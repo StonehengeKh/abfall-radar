@@ -1,34 +1,106 @@
+import { appendFileSync } from 'node:fs';
 import { systemClock, systemFetch } from '@abfall-radar/data-providers/node';
-import { ZodError } from 'zod';
+import { sourceFailure } from '../src/sources/failure';
 import { inspectSource, keyFor, runSource, selectTargets } from '../src/sources/operations';
 import { openPool } from '../src/sources/postgres';
-import {
-  checkSchema,
-  DeclarationConflict,
-  SchemaError,
-  StalePublication,
-} from '../src/sources/store';
+import { Busy, exclusive, runDue, type Trigger } from '../src/sources/runner';
+import { checkSchema, SchemaError } from '../src/sources/store';
 import { migrate } from './migrate';
 
 const [command, ...args] = process.argv.slice(2);
-const sourceFailure = (error: unknown) => {
-  if (error instanceof StalePublication) return 'stale-plan';
-  if (error instanceof DeclarationConflict) return error.problem;
-  if (error instanceof SchemaError) throw error;
-  if (error instanceof ZodError) return 'invalid-source-state';
-  if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
-    if (error.code === '55P03') return 'lock-timeout';
-    if (error.code === '40001' || error.code === '40P01') return 'transaction-conflict';
-    if (!/^(22|23|P0)/.test(error.code)) throw error;
-    return 'publication-rejected';
-  }
-  if (error instanceof Error && /connection|socket|timeout/i.test(error.message)) throw error;
-  return 'invalid-source-state';
+const trigger: Trigger = {
+  kind:
+    process.env.GITHUB_EVENT_NAME === 'schedule'
+      ? 'schedule'
+      : process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+        ? 'manual'
+        : 'local',
+  externalId: /^\d{1,32}$/.test(process.env.GITHUB_RUN_ID ?? '')
+    ? String(process.env.GITHUB_RUN_ID)
+    : 'local',
 };
-
+const summaryLine = (line: string) => {
+  const path = process.env.GITHUB_STEP_SUMMARY;
+  if (path) appendFileSync(path, `${line}\n`);
+};
+const emit = (item: Record<string, unknown>) => {
+  const json = JSON.stringify(item);
+  console.log(json);
+  if (item.summary) {
+    summaryLine('### Totals');
+    summaryLine(
+      Object.entries(item.summary)
+        .map(([k, v]) => `**${k}** ${v}`)
+        .join(' · '),
+    );
+    return;
+  }
+  if (item.scope) {
+    // Scope identifiers are from the registry. Municipal text is confined
+    // to indented code blocks. Full diffs and hashes remain in the CLI log.
+    const resources = Array.isArray(item.resources) ? item.resources : [];
+    const flags = [
+      item.blocked ? 'blocked' : '',
+      item.error ? 'error' : '',
+      item.checked ? 'checked' : item.due ? 'due' : 'not due',
+      item.overdue ? 'overdue at start' : '',
+    ].filter(Boolean);
+    summaryLine(`#### ${item.provider} / ${item.scope} · ${flags.join(' · ')}`);
+    const compact = { ...item, changes: undefined, deadlines: undefined, resources: undefined };
+    summaryLine(`    ${JSON.stringify(compact).replaceAll('<', '\\u003c').slice(0, 4800)}`);
+    for (const r of resources) {
+      const row = [
+        r.id,
+        r.status,
+        r.reason,
+        r.pending,
+        `attempt ${r.attemptedAt}`,
+        `verified ${r.checkedAt ?? 'never'}`,
+        `due ${r.nextDue}`,
+        r.retryAt ? `retry ${r.retryAt}` : null,
+      ];
+      summaryLine(
+        '    ' +
+          row
+            .filter(Boolean)
+            .join(' · ')
+            .replace(/[\r\n]/g, ' ')
+            .slice(0, 512),
+      );
+    }
+    summaryLine('');
+    return;
+  }
+  summaryLine(`    ${json}`);
+};
 const main = async () => {
   if (command !== 'migrate' && command !== 'check' && command !== 'refresh' && command !== 'status')
     throw Error();
+  const due =
+    command !== 'migrate' &&
+    ((!args.length && command !== 'status') || (args.length === 1 && args[0] === '--due'));
+  if (due) {
+    summaryLine(`## Source ${command} · ${trigger.kind} · ${trigger.externalId}`);
+    if (command !== 'status' && process.env.SOURCE_REFRESH_ENABLED !== 'true') {
+      emit({ enabled: false, trigger, skipped: 'disabled, no checks performed' });
+      return;
+    }
+  }
+  if (
+    due &&
+    !(command === 'refresh'
+      ? process.env.SOURCE_REFRESH_DATABASE_URL
+      : process.env.SOURCE_READ_DATABASE_URL)
+  ) {
+    const message =
+      command === 'refresh'
+        ? 'Missing SOURCE_REFRESH_DATABASE_URL.'
+        : 'Missing SOURCE_READ_DATABASE_URL.';
+    summaryLine(message);
+    console.error(message);
+    process.exitCode = 1;
+    return;
+  }
   const pool = openPool(
     command === 'migrate'
       ? process.env.SOURCE_MIGRATION_DATABASE_URL
@@ -43,26 +115,41 @@ const main = async () => {
       console.log('Source schema is current.');
       return;
     }
-    const targets = selectTargets(command === 'status' && !args.length ? ['--all'] : args);
-    await checkSchema(pool, command === 'refresh');
-    const summary = { succeeded: 0, failed: 0, attention: 0 };
-    for (const target of targets) {
-      try {
-        const report =
-          command === 'status'
-            ? await inspectSource(pool, target, systemClock)
-            : await runSource(pool, target, { fetch: systemFetch, clock: systemClock }, command);
-        console.log(JSON.stringify(report));
-        summary.succeeded++;
-        if ('attention' in report && report.attention) summary.attention++;
-      } catch (error) {
-        const code = sourceFailure(error);
-        console.log(JSON.stringify({ ...keyFor(target), error: { code } }));
-        summary.failed++;
-      }
+    if (due) {
+      const summary = await runDue(
+        pool,
+        { fetch: systemFetch, clock: systemClock },
+        command,
+        trigger,
+        emit,
+      );
+      process.exitCode = summary.failed ? 1 : summary.pendingReview || summary.blocked ? 2 : 0;
+      return;
     }
-    console.log(JSON.stringify({ summary }));
-    process.exitCode = summary.failed ? 1 : summary.attention ? 2 : 0;
+    const targets = selectTargets(command === 'status' && !args.length ? ['--all'] : args);
+    const execute = async () => {
+      if (command !== 'refresh') await checkSchema(pool, false);
+      const summary = { succeeded: 0, failed: 0, attention: 0 };
+      for (const target of targets) {
+        try {
+          const report =
+            command === 'status'
+              ? await inspectSource(pool, target, systemClock)
+              : await runSource(pool, target, { fetch: systemFetch, clock: systemClock }, command);
+          console.log(JSON.stringify(report));
+          summary.succeeded++;
+          if ('attention' in report && report.attention) summary.attention++;
+        } catch (error) {
+          const code = sourceFailure(error);
+          console.log(JSON.stringify({ ...keyFor(target), error: { code } }));
+          summary.failed++;
+        }
+      }
+      console.log(JSON.stringify({ summary }));
+      process.exitCode = summary.failed ? 1 : summary.attention ? 2 : 0;
+    };
+    if (command === 'refresh') await exclusive(pool, execute);
+    else await execute();
   } finally {
     await pool.end();
   }
@@ -70,10 +157,13 @@ const main = async () => {
 try {
   await main();
 } catch (error) {
-  console.error(
-    error instanceof SchemaError
-      ? 'Source schema or database privileges incompatible. Verify migrations and role.'
-      : 'Source operation stopped. Check scope (--household, --area ID [--edition ID], --all), role, connection and migration history.',
-  );
+  const diagnostic =
+    error instanceof Busy
+      ? 'Source publisher already running.'
+      : error instanceof SchemaError
+        ? 'Source schema or database privileges incompatible. Verify migrations and role.'
+        : 'Source operation stopped. Check scope (--household, --area ID [--edition ID], --all), role, connection and migration history.';
+  console.error(diagnostic);
+  summaryLine(diagnostic);
   process.exitCode = 1;
 }

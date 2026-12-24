@@ -31,7 +31,7 @@ export const KOBLENZ_CITY_ID = 'koblenz';
 
 export const KOBLENZ_CITY_NAME = 'Koblenz';
 
-const KOBLENZ_LANDING_PAGE_URL =
+export const KOBLENZ_LANDING_PAGE_URL =
   'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/';
 
 const KOBLENZ_ORIGIN = {

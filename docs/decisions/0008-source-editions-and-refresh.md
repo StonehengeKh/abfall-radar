@@ -7,6 +7,7 @@
   [ADR 0003](0003-official-schedule-ingestion.md) (official ingestion),
   [ADR 0002](0002-shared-http-api.md) (the API contract)
 
+For scheduling see [Phase 5](#phase-5-scheduled-refresh).
 For durable authority see [Phase 4](#phase-4-durable-source-storage).
 For local mode and client reconciliation see [Phase 3 revision 8](#phase-3-revision-8).
 Earlier revision descriptions record the decisions at the time. The revision 8 rules
@@ -1478,7 +1479,7 @@ The extension also checks these limits on restore and refreshes a durable positi
 A database reader cannot initiate municipal I/O. The web re-reads on expansion and discards an
 older view under the existing ordering rules. No push invalidation is implied. The household reader
 requires a check run within six hours and uses the request day for the legacy projection.
-A future runner must sustain the chosen cadence or explicitly revise this contract.
+Phase 5 retains these deadlines.
 
 **Alternatives.** Requiring exact running-code equality stranded populated scopes across ordinary
 releases. Blind replacement could let a rollback revive retired files or authorize changed
@@ -1490,6 +1491,43 @@ Replaying every raw download on each read would couple response cost and interpr
 A relational key per version with a validated bounded-scope aggregate keeps reads independent of
 the number of prior publications at the cost of rewriting the area's normalized state when it
 changes. A large ORM, worker service, queue and vendor API add no required capability here.
+
+## Phase 5 scheduled refresh
+
+The workflow supplies opportunities. The backend decides eligibility. Annual discovery runs
+every seven civil days, accelerated to daily inside a recurring provider window and whenever
+any required scope has no fresh coverage today or its first continuous stretch ends within
+60 days. Each check starts from the last successful verification in the configured time zone.
+A deadline saved last week cannot suppress entry into a faster window. Press, rule index and
+transition checks are daily. Existing official editions and household attestations keep the
+six-hour API constraint. Twelve-hour spacing cannot support it. Use four-hour opportunities
+and revalidate active evidence when two hours old so the next opportunity would reach expiry.
+Execution delays can still cause expiry. Preserve the stale and withholding rules.
+
+The Node adapter verifies the municipal component, count, pages, area, year and reviewed
+path together. An index and a child are different representations. A valid index can reveal
+a review candidate without verifying any calendar. A new approved edition needs an
+unambiguous match for first scheduled admission. A disappearance alone does not cancel
+a registered file. An explicit identity conflict blocks automatic refresh of that edition until
+a positive match. Files can share a path across years without sharing identity or validators.
+No URL inferred from a title is fetched. The human review date and transcription pins never
+advance from retrieval. Guide links and transition text are change detectors only.
+
+Run the Phase 4 planners once per eligible scope. The same code compares a dry run and
+prepares a publication. Keep failed attempts, pending evidence, validated representations,
+reviewed activations and semantic publication versions separate. Migration 003 adds
+append-only discovery generations and paired run records. Resource retry and check times
+commit in the observation transaction. A PostgreSQL session lock covers competing manual
+and scheduled publishers. A shared migration lock excludes schema changes. HTTP never
+holds a transaction open. Generation, source revision and declaration fences still apply
+if the session dies. A later opportunity inspects committed state once. Never replay a
+backlog of ticks. See [operations](../deployment/source-refresh.md).
+
+A browser alarm, public endpoint or web process timer depends on user activity or API
+uptime. An Actions concurrency group cannot serialize an operator's local process.
+A second publication service or a queue would duplicate the existing domain and database
+fences. Treating a new URL as authority would bypass the reviewed coverage, identity and
+delivery constraints.
 
 ## Consequences
 
@@ -1509,7 +1547,7 @@ changes. A large ORM, worker service, queue and vendor API add no required capab
   rather than a single undated verdict beside a list that still has dates in it.
 - v1 carries a deprecated single-edition projection until the AR-009 clients are retired. It is the
   price of not breaking installed software, and it is one projection rather than a parallel contract.
-- Scheduled refresh requires persistent storage before it can be trusted in production; until then the
-  product reads sources on demand and the December window is a documented human responsibility.
+- The deployed pilot still reads on demand. Operators remain responsible for the December
+  window until persistent storage, supervised scheduling and production activation are approved.
 - A revision series costs storage and adds a migration, and buys the one thing on-demand reading cannot
   give: the ability to say what changed, when, and to go back.

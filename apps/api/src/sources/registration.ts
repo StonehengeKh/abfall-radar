@@ -5,6 +5,7 @@ import {
   KOBLENZ_HOUSEHOLD_EDITIONS,
   KOBLENZ_PROVIDER_ID,
   KOBLENZ_SCHEDULE_PAGE_URL,
+  koblenzDiscovery,
   koblenzServiceAreas,
   koblenzSummaryMapping,
 } from '@abfall-radar/data-providers/node';
@@ -14,6 +15,14 @@ import {
 export const registration = {
   provider: KOBLENZ_PROVIDER_ID,
   calendarRevision: 1,
+  watches: koblenzDiscovery,
+  policy: {
+    timeZone: 'Europe/Berlin',
+    discoveryDays: 7,
+    nearDays: 60,
+    windows: [{ start: '12-01', end: '12-31' }],
+    refreshMs: 2 * 3600000,
+  },
   areas: koblenzServiceAreas,
   mapping: koblenzSummaryMapping,
   // Schema 001 stored full manifests but no normalization mapping.

@@ -37,6 +37,8 @@ const initialise = async ({ reader, migration, writer, readUrl }: Cluster) => {
     await server.get(feb12, feb12, 503);
     for (const sql of [
       'DELETE FROM ar_source.publication',
+      'INSERT INTO ar_source.discovery DEFAULT VALUES',
+      'INSERT INTO ar_source.refresh_run DEFAULT VALUES',
       'INSERT INTO ar_source.observation DEFAULT VALUES',
       'UPDATE ar_source.migration SET version=2',
     ]) {
@@ -46,17 +48,19 @@ const initialise = async ({ reader, migration, writer, readUrl }: Cluster) => {
       'CREATE TABLE ar_source.wrong(id int)',
       'CREATE SCHEMA wrong',
       'DELETE FROM ar_source.observation',
+      'DELETE FROM ar_source.discovery',
+      'UPDATE ar_source.refresh_run SET phase=phase',
       'UPDATE ar_source.publication SET version=2',
       'INSERT INTO ar_source.migration DEFAULT VALUES',
     ]) {
       await assert.rejects(writer.query(sql), { code: '42501' });
     }
     await migration.query(
-      "INSERT INTO ar_source.migration(version,checksum) VALUES(3,repeat('0',64))",
+      "INSERT INTO ar_source.migration(version,checksum) VALUES(4,repeat('0',64))",
     );
     await server.get(feb12, feb12, 503);
     await assert.rejects(migrate(migration));
-    await migration.query('DELETE FROM ar_source.migration WHERE version=3');
+    await migration.query('DELETE FROM ar_source.migration WHERE version=4');
     const checksum = (
       await migration.query('SELECT checksum FROM ar_source.migration WHERE version=1')
     ).rows[0].checksum;
@@ -274,4 +278,5 @@ await withCluster(async (db) => {
 await import('./postgres/upgrade');
 await import('./postgres/releases');
 await import('./postgres/batch');
+await import('./postgres/scheduling');
 console.log('PASS mandatory PostgreSQL integration checks');

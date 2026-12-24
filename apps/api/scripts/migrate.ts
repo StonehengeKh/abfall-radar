@@ -36,6 +36,8 @@ export const migrate = async (pool: Pool) => {
         migration.checksum,
       ]);
     }
+    await client.query('SELECT result FROM ar_source.discovery LIMIT 0');
+    await client.query('SELECT counts FROM ar_source.refresh_run LIMIT 0');
     await client.query(
       'SELECT o.generation, p.state, d.definition FROM ar_source.observation o JOIN ar_source.publication p USING(provider,scope,version) LEFT JOIN ar_source.declaration d USING(provider,scope,generation) LIMIT 0',
     );

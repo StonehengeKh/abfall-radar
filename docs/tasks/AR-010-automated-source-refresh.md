@@ -2,9 +2,10 @@
 
 - Status: **In progress.** Phase 2 (household rule editions) was approved and committed as
   `e3c2cfd`. Phase 3 revision 8 was independently approved and committed locally as `6012556`.
-  Phase 4 revision 1 awaits independent re-review. Phases 5 and 6 have not started. The branch remains
+  Phase 4 revision 1 was independently approved and committed locally as `2c67e4b`.
+  Phase 5 is implemented locally for independent review. Phase 6 has not started. The branch remains
   unmerged and undeployed. The extension has not been published.
-- Owner handoff (2026-12-23) — Codex implements Phase 3 revisions 7–8 and Phase 4.
+- Owner handoff (2026-12-23) — Codex implements Phase 3 revisions 7–8 and Phases 4–5.
   Claude Code reviews independently. Phase 4 revision 1 addresses the initial change request.
 - Branch: `feat/source-refresh-and-year-rollover`, from `main` at `20a1b89`
 - Decision: [ADR 0008](../decisions/0008-source-editions-and-refresh.md)
@@ -308,10 +309,30 @@ uses the actual daily dependencies and retains source revision vetoes. See
   and the [operational runbook](../deployment/source-storage.md). Pilot configuration remains
   local. The UI observations L and N remain deferred.
 
-### Phases 5–6 — not started
+### Phase 5 — scheduled refresh, awaiting independent review
 
-5. Configurable automated refresh, scheduled by GitHub Actions, including the December window.
-6. End-to-end verification and deployment readiness.
+- A disabled-by-default Actions workflow invokes the due-only CLI on the trusted default
+  branch. Opportunities are four hours apart because API evidence expires at six hours.
+  Annual discovery uses Berlin calendar days, including all of December regardless of
+  acceptance, and accelerates for an unknown or short continuous horizon in any area.
+- The provider reads the actual paged listings, rule and guide indexes, transition notice
+  and press. Known declarations use the existing publishers. New locations, formats and
+  human evidence require review. The 2026-12-23 check found December articles including
+  Christmas and New Year changes. They remain review candidates. The reviewed date is
+  still 2026-09-23.
+- Migration 003 adds discovery and trigger history. See [ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-5-scheduled-refresh)
+  and the [operational runbook](../deployment/source-refresh.md). No credentials, persistent
+  service or hosted run were configured. The Render pilot stays local.
+- `pnpm sources:test` exercises the real PostgreSQL lifecycle, multiple trigger opportunities,
+  HTTP 304 with changed children, rollover, recovery and a second provider fixture.
+  The CI job continues to require this suite. Phase 4 O1–O3 are covered by release digest
+  assertions, status exit 2 and preflight history checks. O5 requires the release procedure
+  for material changes.
+
+### Phase 6 — not started
+
+End-to-end deployment readiness includes hosted CI observation (O4), a separate readiness
+probe (N6), operational limits and independently authorized cutover.
 
 ## Non-goals
 
@@ -334,8 +355,9 @@ uses the actual daily dependencies and retains source revision vetoes. See
 - [x] Every existing setting, opt-in and disclosure survives, in all four languages.
 - [x] `announcementsReviewedThrough` unchanged, and the earliest value is the one reported.
 - [x] Durable storage, atomic publication and revision history exercised locally through the API.
-- [ ] Independent Phase 4 closure review.
-- [ ] Scheduled refresh — Phase 5.
+- [x] Independent Phase 4 closure review.
+- [x] Local scheduled refresh implementation and verification — Phase 5.
+- [ ] Independent Phase 5 closure review.
 
 ### Added by the independent review of Phase 2 (2026-12-18)
 
@@ -763,5 +785,5 @@ Revision 9 verification record:
   target, a free Neon pilot preferred; nothing is provisioned.
 - **`downloadItems.json` pagination remains undetermined** — it returns 8 of 34 and ignores every
   paging parameter tried. Treated as corroboration, never as a dependency. Determined in Phase 3: the
-  operator's own script also sends `pagedBlockID`; with it both listings page to 34 items. Still
-  corroboration only — no runtime dependency on it.
+  operator's own script also sends `pagedBlockID`; with it both listings page to 34 items. Phase 5 uses
+  it to validate catalogue discovery and first admission. API reads remain independent.

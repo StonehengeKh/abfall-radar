@@ -19,7 +19,7 @@ replaced once Render assigns real ones.
 | **Website** | Static files from `apps/web/dist`. No server. |
 | **API** | One Node process serving `/health` and `/api/v1/*`. |
 | **Database** | **None in the pilot.** The blueprint selects local mode. See [source storage](source-storage.md) for the separately verified PostgreSQL path. User settings stay in the browser. |
-| **Background jobs** | **None.** No cron, no worker, no keep-alive pinger. |
+| **Background jobs** | None in the Render pilot. The separate [Actions refresh](source-refresh.md) is disabled by default and requires an approved shared database. |
 | **Secrets** | **None.** Every value below is public by nature. The website's API origin is inlined into a bundle anyone can read, so nothing confidential may ever be set on the static site. |
 | **Extension** | Not deployed here. It is built and loaded separately; see the last section. |
 

@@ -45,7 +45,7 @@ const probe = async (db: Cluster, release: string) => {
     await observe();
     const writer = await refresh(db, release, rules ? 'household' : 'area');
     const status = await child(db, release, 'sources', 'status', '--all');
-    assert.equal(status.code, 0);
+    assert.equal(status.code, 2); // At least the other areas still require activation.
     assert.equal(status.lines.filter((s) => s.includes('"scope"')).length, 35);
     const { editions, meta } = await observe();
     const after = await history();

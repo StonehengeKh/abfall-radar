@@ -39,6 +39,9 @@ export const ResourceSchema = z.strictObject({
   accepted: accepted.nullable(),
   pending: z.string().nullable(),
   checks: HouseholdRuleChecksSchema.optional(),
+  failures: z.int().nonnegative().optional(),
+  retryAt: instant.optional(),
+  retryAfter: instant.optional(),
 });
 export type Resource = z.infer<typeof ResourceSchema>;
 export interface Scope {
@@ -105,8 +108,12 @@ export type Head = z.infer<typeof rowSchema>;
 const historyQuery =
   "SELECT array_agg(version::text || ':' || checksum ORDER BY version) FROM ar_source.migration";
 export class SchemaError extends Error {}
-const verifyHistory = (history: unknown, legacy = false) => {
-  const expected = legacy ? expectedHistory.slice(0, 1) : expectedHistory;
+const verifyHistory = (history: unknown, legacy = false, reader = false) => {
+  const expected = legacy
+    ? expectedHistory.slice(0, 1)
+    : reader && Array.isArray(history) && history.length === 2
+      ? expectedHistory.slice(0, 2)
+      : expectedHistory;
   if (
     !Array.isArray(history) ||
     history.length !== expected.length ||
@@ -115,10 +122,15 @@ const verifyHistory = (history: unknown, legacy = false) => {
     throw new SchemaError('Source schema requires migration.');
 };
 export const checkSchema = async (pool: Pool, write: boolean) => {
+  // Diagnose an old schema before resolving privileges on a missing relation.
+  verifyHistory(
+    (await pool.query<{ history: unknown }>(`SELECT (${historyQuery}) AS history`)).rows[0]
+      ?.history,
+  );
   const { rows } = await pool.query<{ history: unknown; allowed: boolean }>(
     `SELECT (${historyQuery}) AS history,
  bool_and(has_table_privilege(name,'SELECT') AND (NOT $1::boolean OR has_table_privilege(name,'INSERT'))) AS allowed
- FROM unnest(ARRAY['ar_source.observation','ar_source.publication','ar_source.declaration']) AS name`,
+ FROM unnest(ARRAY['ar_source.observation','ar_source.publication','ar_source.declaration','ar_source.discovery','ar_source.refresh_run']) AS name`,
     [write],
   );
   verifyHistory(rows[0]?.history);
@@ -158,7 +170,7 @@ export const readHead = async (pool: Pool, key: Scope): Promise<Head | undefined
   });
   const row = rows[0];
   if (!row) throw Error('No schema.');
-  verifyHistory(row.history, legacy);
+  verifyHistory(row.history, legacy, true);
   if (row.head === null) return undefined;
   const head = rowSchema.parse(row.head);
   if (

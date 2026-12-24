@@ -73,7 +73,7 @@ const isAcceptedContentType = (response: Response, manifest: CollectionSourceMan
  * memory before a length check would have run. A declared `content-length` over the limit
  * short-circuits before a single chunk is read.
  */
-const readBoundedText = async (response: Response): Promise<string> => {
+export const readBoundedText = async (response: Response): Promise<string> => {
   const declared = response.headers.get('content-length');
 
   if (declared !== null) {

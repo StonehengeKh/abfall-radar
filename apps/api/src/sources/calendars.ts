@@ -170,7 +170,7 @@ export const planCalendar = async (
   const attemptedAt = runtime.clock.now().toISOString();
   if (
     targets &&
-    (!targets.size ||
+    ((!targets.size && !activate) ||
       [...targets.keys()].some((id) => !area.editions.some((e) => e.editionId === id)))
   )
     throw Error('Unknown source edition.');
@@ -199,6 +199,22 @@ export const planCalendar = async (
       const representation = download.representation();
       if (!representation || (body === null && !validator))
         throw new SourceFailureError('status-rejected');
+      // Do not repeatedly parse identical, intrinsically invalid bytes.
+      // Ledger-dependent decisions still need reconciliation on every attempt.
+      if (
+        body !== null &&
+        prior?.status === 'review' &&
+        prior.observed === representation.content &&
+        [
+          'parse-failed',
+          'zone-missing',
+          'zone-duplicated',
+          'zone-mismatch',
+          'event-invalid',
+          'recurrence-unsupported',
+        ].includes(prior.reason)
+      )
+        throw new SourceFailureError(reasonOf(prior.reason));
       const file = body === null ? stored : applyScope(manifest, mapping, body, stored, scope);
       if (!file) throw new SourceFailureError('calendar-empty');
       const next = admitRetrieval(state.ledger, id, file);

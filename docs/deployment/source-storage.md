@@ -1,7 +1,7 @@
 # Source storage and recovery
 
-AR-010 Phase 4 provides an explicit local publisher and read path. Production activation and a
-scheduler are outside this runbook. The Render pilot stays in `local` mode. No database is required
+AR-010 uses an explicit publisher and read path. Phase 5 adds a disabled-by-default
+[due-only runner](source-refresh.md). The Render pilot stays in `local` mode. No database is required
 for `pnpm test`, `pnpm check` or a default development server.
 
 ## Reproducible verification
@@ -60,7 +60,7 @@ ar_local_url() {
   printf 'postgresql://%s@localhost/postgres?host=%s' "$1" "$AR_PG_DIR"
 }
 SOURCE_MIGRATION_DATABASE_URL="$(ar_local_url ar_source_migrator)" pnpm sources:migrate
-SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:status
+SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:status || test "$?" -eq 2
 ```
 
 The following commands **contact the municipality**. `check` reads and reconciles without writing.
@@ -71,7 +71,9 @@ concurrency failure and 2 when a completed scope needs attention. pnpm can wrap 
 Output is one JSON record per scope followed by a summary, plus package-manager output.
 `succeeded` counts completed operations. Its `attention` subset includes recorded upstream
 failures and pending reviews for check or refresh. `failed` counts operations unable to complete.
-Inspect resource outcomes as well as the process exit. Status is inspection only.
+Inspect resource outcomes as well as the process exit. Status is inspection only. It also
+returns 2 for recorded failures, pending evidence or any non-current declaration, including
+`activate` on an empty database. Capture that expected status before continuing under `set -e`.
 
 ```sh
 SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:check --area koblenz-neuendorf
@@ -98,7 +100,7 @@ It processes household and the registered areas sequentially. There is no implic
 
 ```sh
 SOURCE_REFRESH_DATABASE_URL="$(ar_local_url ar_source_writer)" pnpm sources:refresh --all
-SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:status
+SOURCE_READ_DATABASE_URL="$(ar_local_url ar_source_reader)" pnpm sources:status || test "$?" -eq 2
 ```
 
 To inspect history locally and then discard **only this example's cluster** run
@@ -127,8 +129,8 @@ superuser privileges, schema creation or public schema writes with either applic
 | Environment variable | Only needed by | Minimum privileges |
 | --- | --- | --- |
 | `SOURCE_MIGRATION_DATABASE_URL` | `sources:migrate` | CONNECT and CREATE on the dedicated database, ownership of `ar_source` and its objects |
-| `SOURCE_REFRESH_DATABASE_URL` | `sources:refresh` | CONNECT, schema USAGE, SELECT on all four tables and INSERT on publication, observation and declaration |
-| `SOURCE_READ_DATABASE_URL` | API, `sources:status`, `sources:check` | CONNECT, schema USAGE, SELECT on all four tables |
+| `SOURCE_REFRESH_DATABASE_URL` | `sources:refresh` | CONNECT, schema USAGE, SELECT on all six tables and INSERT on publication, observation, declaration, discovery and refresh_run |
+| `SOURCE_READ_DATABASE_URL` | API, `sources:status`, `sources:check` | CONNECT, schema USAGE, SELECT on all six tables |
 
 Use a direct standard PostgreSQL endpoint and a URL of the form
 `postgresql://<role>:<encoded-password>@<host>:<port>/<database>?sslmode=verify-full`.
@@ -149,14 +151,15 @@ SIGTERM and SIGINT close Fastify and the pool. The health endpoint is liveness o
 
 ## Upgrade and release order
 
-1. Inventory the schema and deployed binaries. For a populated schema 001, stop publication and
-   roll out this bridge reader while 001 is still installed. Check both endpoints. Drain the
-   original processes before installing 002. They require exactly 001 and will refuse 002.
-   New readers can read exact 001, but the new commands and writes require 002.
-2. As the schema owner run `pnpm sources:migrate` with `SOURCE_MIGRATION_DATABASE_URL` set.
-   Migration 002 adds the declaration history and grants without rewriting existing rows.
-   Verify a repeat is a no-op. A reader or writer URL must fail even when current. After 002
-   the rollback floor is this bridge release. Never delete migration records to trick old code.
+1. Inventory the schema and binaries. Stop publishers. Roll out the Phase 5 bridge reader
+   on exact 001 or 002, check both endpoints and drain older binaries before installing 003.
+   The Phase 4 reader rejects 003. The new reader can use 001, 002 and 003. All new operations
+   including status require 003.
+2. As schema owner run `pnpm sources:migrate` with `SOURCE_MIGRATION_DATABASE_URL` set.
+   002 adds declaration history and 003 adds discovery and trigger records. Neither rewrites
+   existing observations. Verify a repeat is a no-op. A reader or writer URL must fail even
+   when current. After 003 the rollback floor is this bridge release. Never delete migration
+   records to trick old code.
 3. For this upgrade, activate the original reviewed catalogue first. For later releases deploy the
    new reader and publisher together. Keep the prior compatible readers available until tested.
    Use `pnpm sources:status --all` and compare active and proposed serials, hashes, applicable
@@ -165,7 +168,7 @@ SIGTERM and SIGINT close Fastify and the pool. The health endpoint is liveness o
    refresh is the transition operation. It can activate a reviewed declaration even if upstream
    fails. Only a successful applicable check can verify that source. Review pending reasons and
    real responses before routing traffic. Keep writers at the highest activated release.
-4. To roll back a compatible application, stop its writes first. Return to the previous 002-aware
+4. To roll back a compatible application, stop its writes first. Return to the compatible 003-aware
    readers. They can serve compatible known calendars and the committed household rule set.
    They cannot extend their catalogue with an unknown year. Incompatible editions can remain
    unavailable. Restore the newer publisher and reader to recover that coverage. Redeployment
@@ -184,7 +187,9 @@ parity and table, pins, period and replacement authority. Never derive them from
 Keep `announcementsReviewedThrough` at 2026-09-23 until a person reviews new evidence.
 Increment `calendarRevision` or `household.revision` in
 `apps/api/src/sources/registration.ts` with the corresponding code change. Include tests and
-independent review. Even a credit-only edit needs a new serial.
+independent review. Record the new aggregate digest against that serial in `policy.test.ts`.
+Even a credit-only edit needs a new serial. See [discovery and admission](source-refresh.md#new-publications)
+before considering a forced administrative operation.
 
 After deployment use the scoped credentials from the roles table in separate environments.
 The following commands contact the sources except for status. Run an area first, then all
@@ -257,8 +262,7 @@ stops the batch. Check status after restoring access, including when a commit re
    rollback is a compensating publication backed by a stronger official revision or a reviewed
    higher declaration serial. Preserve high-water marks and history. Never point clients
    at an old generation or silently switch to local mode to hide an outage.
-6. Retention is indefinite in Phase 4. Monitor table sizes and review outstanding scopes.
+6. Retention is indefinite, including trigger and discovery history. Monitor table sizes and review outstanding scopes.
    No job purges historical data. Any future archival operation must explicitly preserve current
    dependencies, all replay barriers, disputes, human declarations and the ability to investigate
-   prior corrections. A future runner must bound requests, distinguish overdue checks from
-   failures, and retry contention by replanning.
+   prior corrections. After contention use the next due pass to plan against the new head.

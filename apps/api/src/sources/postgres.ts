@@ -10,6 +10,10 @@ export const migrations = [
     file: '002-declarations.sql',
     checksum: '3eae1e6c8f4594d49dd41771f243d9bd1231b3d41407a9f30798c137f161f02c',
   },
+  {
+    file: '003-source-refresh.sql',
+    checksum: '64497e67a64d819e45c306e32cc03cacef003de000196fd1a289cb2ac53c36f8',
+  },
 ] as const;
 export const expectedHistory = migrations.map(({ checksum }, i) => `${i + 1}:${checksum}`);
 

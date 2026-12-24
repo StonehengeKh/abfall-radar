@@ -8,6 +8,7 @@ import { DeclarationConflict, fingerprint, type Head, reviewed } from './store';
 export interface CalendarSource {
   area: ServiceAreaSource;
   mapping: SummaryMapping;
+  release?: { revision: number; legacyMapping: string };
 }
 
 const definition = z.strictObject({
@@ -23,10 +24,13 @@ const material = (value: unknown) => {
   return fingerprint(identity);
 };
 
-export const calendarRelease = ({ area, mapping }: CalendarSource, head: Head | undefined) => {
+export const calendarRelease = (
+  { area, mapping, release }: CalendarSource,
+  head: Head | undefined,
+) => {
   const state = decodeCalendar(area, head?.state ?? null);
   const normalized = fingerprint([...mapping].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  const code = reviewed(registration.calendarRevision, {
+  const code = reviewed(release?.revision ?? registration.calendarRevision, {
     kind: 'calendar',
     mapping: normalized,
     editions: area.editions,
@@ -41,7 +45,7 @@ export const calendarRelease = ({ area, mapping }: CalendarSource, head: Head | 
   if (
     !unique(previous) ||
     !unique(area.editions) ||
-    area.providerId !== registration.provider ||
+    (!release && area.providerId !== registration.provider) ||
     [...previous, ...area.editions].some(
       (e) => e.serviceAreaId !== area.serviceAreaId || e.providerId !== area.providerId,
     )
@@ -53,7 +57,7 @@ export const calendarRelease = ({ area, mapping }: CalendarSource, head: Head | 
     const prior = previous.find((p) => p.editionId === e.editionId);
     const same =
       prior &&
-      (active?.mapping ?? registration.legacyMapping) === normalized &&
+      (active?.mapping ?? release?.legacyMapping ?? registration.legacyMapping) === normalized &&
       material(prior) === material(e);
     if (same) compatible.add(e.editionId);
     return {

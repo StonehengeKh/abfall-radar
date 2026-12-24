@@ -43,7 +43,7 @@ await withCluster(async (db) => {
       );
       assert.equal(summary.failed, bad.length);
       assert.equal(summary.succeeded, 35 - bad.length);
-      assert.equal(result.code, bad.length ? 1 : name === 'status' ? 0 : 2);
+      assert.equal(result.code, bad.length ? 1 : 2);
       if (name !== 'refresh') {
         assert.deepEqual(await rows(), before);
         for (const table of ['publication', 'declaration']) {
@@ -72,6 +72,32 @@ await withCluster(async (db) => {
       'TRUNCATE ar_source.publication,ar_source.observation,ar_source.declaration',
     );
   }
+  // The due-only CLI must never accept a new file without its listing.
+  // This fixture has good ICS but every discovery URL returns 503.
+  const scheduled = async (name: string) => {
+    const result = await child(db, 'batch', 'sources', name, '--due');
+    const summary = JSON.parse(result.lines.at(-1) ?? '').summary;
+    assert.equal(result.code, 1);
+    assert.equal(summary.blocked, 34);
+    assert.equal(summary.failed, 6);
+    return summary;
+  };
+  const disabled = await child(db, 'old', 'sources', 'refresh', '--due');
+  assert.equal(disabled.code, 0);
+  assert.equal(JSON.parse(disabled.lines[0] ?? '').enabled, false);
+  assert.equal((await scheduled('check')).due, 40);
+  for (const name of ['observation', 'declaration', 'discovery', 'publication', 'refresh_run'])
+    assert.equal((await db.reader.query(`SELECT * FROM ar_source.${name}`)).rowCount, 0);
+  assert.equal((await scheduled('refresh')).published, 1);
+  assert.equal((await scheduled('refresh')).notDue, 6);
+  assert.deepEqual(
+    (await rows()).map((r) => r.scope),
+    ['household'],
+  );
+  assert.equal((await db.reader.query('SELECT * FROM ar_source.refresh_run')).rowCount, 4);
+  console.log(
+    'PASS due-only CLI opt-in, dry run, incomplete discovery, retry deferral, independent household and trigger audit',
+  );
   const lock = await db.admin.connect();
   const scope = 'area:koblenz-neuendorf';
   const refresh = () => child(db, 'batch', 'sources', 'refresh', '--area', 'koblenz-neuendorf');

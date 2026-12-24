@@ -262,6 +262,14 @@ dependency on a running database. CI also requires `pnpm sources:test`. Browser 
 through the HTTP contract. They cannot import SQL, the driver, server secrets or raw calendars.
 See the [source storage runbook](../deployment/source-storage.md).
 
+**Scheduled operations.** `packages/data-providers/src/node/koblenz/discovery.ts` owns the
+official index layouts, identity checks and constrained child locations. In the API workspace,
+`policy.ts` computes civil deadlines, `agenda.ts` projects per-scope evidence and selects
+targets, `transport.ts` bounds requests, `discovery.ts` records index observations and
+`runner.ts` coordinates a single sweep. `.github/workflows/source-refresh.yml` runs the
+existing CLI without migrating. Application reads never start a sweep. See the
+[refresh runbook](../deployment/source-refresh.md).
+
 **Cross-cutting concerns are composition functions, not encapsulated plugins.** The validator and
 serializer compilers, the error boundary, and the request-identifier hook are installed on the root
 instance before any route, so no plugin needs an encapsulation escape hatch. Route modules stay

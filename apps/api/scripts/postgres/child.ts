@@ -24,6 +24,7 @@ export const child = async (
       env: {
         PATH: process.env.PATH,
         TEST_RELEASE: release,
+        SOURCE_REFRESH_ENABLED: release === 'batch' ? 'true' : 'false',
         SOURCE_READ_DATABASE_URL: cluster.readUrl,
         SOURCE_REFRESH_DATABASE_URL: cluster.writeUrl,
       },

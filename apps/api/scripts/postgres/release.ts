@@ -71,6 +71,8 @@ for (const area of koblenzServiceAreas) {
     });
 }
 if (release === 'batch') {
+  const { systemClock } = await import('@abfall-radar/data-providers/node');
+  systemClock.now = () => new Date('2026-12-10T03:17:00Z');
   const { calendar, event } = await import('./fixtures');
   const answers = new Map(
     koblenzServiceAreas.flatMap((a) =>

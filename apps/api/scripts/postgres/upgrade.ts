@@ -3,7 +3,15 @@ import { readFile } from 'node:fs/promises';
 import { calendarKey, planCalendar } from '../../src/sources/calendars';
 import { planHousehold, readHousehold } from '../../src/sources/household';
 import { migrations } from '../../src/sources/postgres';
-import { digest, fingerprint, type Plan, publish, readHead } from '../../src/sources/store';
+import {
+  checkSchema,
+  digest,
+  fingerprint,
+  type Plan,
+  publish,
+  readHead,
+  SchemaError,
+} from '../../src/sources/store';
 import { migrate } from '../migrate';
 import { startApi } from './api';
 import { withCluster } from './cluster';
@@ -73,6 +81,7 @@ await withCluster(async (db) => {
       publish(writer, await planCalendar(writer, source, fixture(t2, original))),
       /migration/,
     );
+    await assert.rejects(checkSchema(reader, false), SchemaError);
     await migration.query(`CREATE FUNCTION ar_source.interrupt() RETURNS trigger LANGUAGE plpgsql AS
   $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
   CREATE TRIGGER stop BEFORE INSERT ON ar_source.migration FOR EACH ROW EXECUTE FUNCTION ar_source.interrupt()`);
@@ -84,6 +93,16 @@ await withCluster(async (db) => {
     );
     await observe();
     await migration.query('DROP TRIGGER stop ON ar_source.migration');
+    const second = migrations[1];
+    await migration.query(
+      await readFile(new URL(`../../migrations/${second.file}`, import.meta.url), 'utf8'),
+    );
+    await migration.query('INSERT INTO ar_source.migration(version,checksum) VALUES(2,$1)', [
+      second.checksum,
+    ]);
+    await assert.rejects(checkSchema(writer, true), SchemaError);
+    await observe();
+    assert.deepEqual(await history(), before);
     await migrate(migration);
     await migrate(migration);
     assert.deepEqual(await history(), before);
@@ -96,7 +115,7 @@ await withCluster(async (db) => {
     await api.get('2027-02-14', '2027-02-14', 503);
     await assert.rejects(migrate(migration));
     console.log(
-      'PASS populated 001 upgrade, migration rollback, retry, bridge reads, V, missing 002 table',
+      'PASS populated 001 to 002 to 003 upgrade, migration rollback, retry, bridge reads, V, missing 002 table',
     );
   } finally {
     await api.close();
