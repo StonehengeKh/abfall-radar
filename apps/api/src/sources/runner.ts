@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { catalogueKey } from '@abfall-radar/data-providers/node';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import {
   type Assessment,
   assess,
@@ -26,24 +26,51 @@ export interface Trigger {
 export type Emit = (item: Record<string, unknown>) => void;
 export class Busy extends Error {}
 
+interface RunnerLocks {
+  publisher: boolean;
+  schema: boolean;
+}
+
+// Pool eviction starts asynchronous teardown. Confirm each acquired lock's
+// release on its owning session before another sweep can follow this one.
+const unlock = async (client: PoolClient, held: RunnerLocks) => {
+  const { rows } = await client.query<RunnerLocks>(
+    `SELECT CASE WHEN $1 THEN pg_advisory_unlock_shared(174102,1) ELSE true END AS schema,
+            CASE WHEN $2 THEN pg_advisory_unlock(174102,5) ELSE true END AS publisher`,
+    [held.schema, held.publisher],
+  );
+  if (!rows[0]?.schema || !rows[0].publisher) throw Error('Lost runner lock ownership.');
+};
+
 // Session ownership across the sweep, never a transaction across HTTP.
 // Direct PostgreSQL/session pooling only. A severed connection drops both
 // locks. Publication independently fences generation, release and time.
 export const exclusive = async <T>(pool: Pool, fn: (verify: () => Promise<void>) => Promise<T>) => {
   const client = await pool.connect();
   try {
-    const held = await client.query<{ ok: boolean }>(
-      'SELECT pg_try_advisory_lock(174102,5) AND pg_try_advisory_lock_shared(174102,1) AS ok',
+    const { rows } = await client.query<RunnerLocks>(
+      `SELECT pg_try_advisory_lock(174102,5) AS publisher,
+              pg_try_advisory_lock_shared(174102,1) AS schema`,
     );
-    if (!held.rows[0]?.ok) throw new Busy();
-    await checkSchema(pool, true);
-    return await fn(async () => {
-      try {
-        await client.query('SELECT 1');
-      } catch {
-        throw new SchemaError('Lost runner session.');
-      }
-    });
+    const held = rows[0];
+    if (!held) throw Error('Missing runner lock result.');
+    let result: T;
+    try {
+      if (!held.publisher || !held.schema) throw new Busy();
+      await checkSchema(pool, true);
+      result = await fn(async () => {
+        try {
+          await client.query('SELECT 1');
+        } catch {
+          throw new SchemaError('Lost runner session.');
+        }
+      });
+    } catch (error) {
+      await unlock(client, held).catch(() => console.warn('Runner lock cleanup failed.'));
+      throw error;
+    }
+    await unlock(client, held);
+    return result;
   } finally {
     client.release(true);
   }

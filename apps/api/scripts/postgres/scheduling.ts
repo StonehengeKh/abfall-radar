@@ -16,6 +16,7 @@ import { annual } from './annual';
 import { startApi } from './api';
 import { type Cluster, withCluster } from './cluster';
 import { calendar, december, event, march, sourceFor } from './fixtures';
+import { exerciseRunnerLocks } from './runner-locks';
 
 const trigger = { kind: 'schedule' as const, externalId: 'fixture' };
 const barrier = () => {
@@ -387,4 +388,5 @@ await withCluster(async (db) => {
   await exerciseRecovery(db);
   await rolling(db);
   await annual(db);
+  await exerciseRunnerLocks(db);
 });

@@ -69,8 +69,10 @@ pages and 64 outstanding or individually tracked articles. A backlog beyond the 
 makes the check incomplete. Reconcile the backlog manually before relying on coverage.
 
 Use direct or session-affine PostgreSQL connections. Publication takes an exclusive session
-advisory lock `(174102,5)` plus the shared migration lock `(174102,1)`. No transaction spans
-a download. A busy publisher exits 1. Check and status neither acquire publication locks nor
+advisory lock `(174102,5)` plus the shared migration lock `(174102,1)`. The runner awaits
+release of each acquired lock on the owning session before discarding the connection,
+including on partial acquisition or failure. No transaction spans a download.
+A busy publisher exits 1. Check and status neither acquire publication locks nor
 change scheduling state. Every publication still checks the committed generation, source
 authority and release. A disconnect releases session ownership. Check for an unmatched
 `started` row and inspect per-scope observations before the next due pass. Committed scopes
