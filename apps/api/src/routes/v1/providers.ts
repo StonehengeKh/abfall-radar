@@ -4,8 +4,8 @@ import {
   ApiProblem,
   ProblemDetailsSchema,
   ProviderNotFoundProblemSchema,
+  ScheduleUnavailableSchema,
   UpstreamSourceInvalidProblemSchema,
-  UpstreamSourceUnavailableProblemSchema,
   ValidationProblemSchema,
 } from '../../http/problem-details';
 import {
@@ -121,7 +121,7 @@ export const providerRoutes: FastifyPluginAsyncZod = async (app) => {
           404: ProviderNotFoundProblemSchema,
           500: ProblemDetailsSchema,
           502: UpstreamSourceInvalidProblemSchema,
-          503: UpstreamSourceUnavailableProblemSchema,
+          503: ScheduleUnavailableSchema,
         },
       },
     },

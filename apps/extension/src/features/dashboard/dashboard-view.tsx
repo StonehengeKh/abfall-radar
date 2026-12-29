@@ -68,6 +68,7 @@ export interface DashboardViewProps {
    * `null` in every other case — off, unreadable, or a transcription the operator has moved on from — and
    * the schedule then renders exactly as it did before them.
    */
+  readonly profileNotice?: string | undefined;
   readonly household?: HouseholdScheduleResult | null;
   /**
    * What the popup must say about those calculated collections. Empty when there is nothing to say.
@@ -278,7 +279,9 @@ const announcementFor = (messages: Messages, view: ScheduleView): string => {
     case 'range_not_covered':
       return messages.announcements.rangeNotCovered;
     case 'withheld':
-      return messages.announcements.withheld;
+      return view.storageFailure
+        ? messages.dashboard.scheduleStorageFailure
+        : messages.announcements.withheld;
     case 'error':
       return messages.announcements.error;
   }
@@ -331,6 +334,7 @@ export const DashboardView = ({
   loadMore,
   onOpenSettings,
   onRetry,
+  profileNotice,
   household = null,
   householdNotices = [],
   householdProvenance = [],
@@ -398,7 +402,11 @@ export const DashboardView = ({
           <AlertTriangle size={18} aria-hidden="true" />
           {messages.dashboard.withheldTitle}
         </p>
-        <p className="mt-2 text-sm text-ar-text-muted">{messages.dashboard.withheldBody}</p>
+        <p className="mt-2 text-sm text-ar-text-muted">
+          {view.storageFailure
+            ? messages.dashboard.scheduleStorageFailure
+            : messages.dashboard.withheldBody}
+        </p>
         {/*
           A storage refusal and a local dispute also reach this view. Neither proves an upstream outage.
         */}
@@ -569,6 +577,16 @@ export const DashboardView = ({
         </section>
       ) : null}
 
+      {profileNotice && (
+        <div role="status" data-testid="profile-notice">
+          <StatusLine icon={<CircleSlash size={13} />}>{profileNotice}</StatusLine>
+        </div>
+      )}
+      {household && (
+        <StatusLine icon={<AlertTriangle size={13} />}>
+          {messages.household.applicability}
+        </StatusLine>
+      )}
       <CountdownPanelAt locale={locale} messages={messages} now={now} view={schedule} />
 
       {featured === null ? (

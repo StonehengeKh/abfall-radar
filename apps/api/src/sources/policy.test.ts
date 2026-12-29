@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { activePolicy } from './agenda';
 import { calendarRelease } from './calendar-release';
 import { householdCode } from './household';
 import {
@@ -33,9 +34,47 @@ describe('publication opportunities', () => {
       1: 'f5eccb92ee264f8f4f35320bb7ff15b6dee3de27f57c7d124d91dc253cebaec5',
     });
   });
-  it('leaves room for the next four-hour opportunity without extending the six-hour TTL', () => {
+  it('leaves room for a missed two-hour opportunity without extending the six-hour TTL', () => {
     const at = '2027-01-03T03:17:00Z';
-    expect(nextCheck(at, 'active', policy, false)).toBe(Date.parse('2027-01-03T05:17:00Z'));
+    const rules = activePolicy({ kind: 'household' }, policy);
+    expect(nextCheck(at, 'active', rules, false)).toBe(Date.parse('2027-01-03T04:47:00Z'));
+    expect(nextCheck(at, 'active', policy, false)).toBe(Date.parse('2027-01-03T06:17:00Z'));
+    const item = checked('rule', 'https://fixture.invalid/', undefined, at, 0, {
+      representation: { content: 'x', target: 't', etag: null, modified: null },
+      completed: at,
+    });
+    const check = (minutes: number) =>
+      eligibility(item, new Date(Date.parse(at) + minutes * 60000), 'active', rules, false);
+    expect(check(89).due).toBe(false);
+    expect(check(90).due).toBe(true);
+    expect(check(240)).toMatchObject({ due: true, overdue: false });
+    expect(check(359).overdue).toBe(false);
+    expect(check(360).overdue).toBe(true);
+  });
+  it('separates active and discovery work at all 372 December slots', () => {
+    for (const year of [2028, 2029]) {
+      const dates: string[][] = [[], [], []];
+      const last = [undefined, undefined, undefined] as (ReturnType<typeof checked> | undefined)[];
+      const start = Date.parse(`${year}-11-30T23:17:00Z`);
+      for (let slot = 0; slot < 372; slot++) {
+        const now = new Date(start + slot * 7200000);
+        const stamp = now.toISOString();
+        for (const [index, cadence, current] of [
+          [0, 'active', activePolicy({ kind: 'household' }, policy)],
+          [1, 'active', policy],
+          [2, 'discovery', policy],
+        ] as const) {
+          if (!eligibility(last[index], now, cadence, current, false).due) continue;
+          dates[index]?.push(localDay(now, current.timeZone));
+          last[index] = checked('test', 'https://fixture.invalid/', last[index], stamp, 0, {
+            representation: { content: 'x', target: 't', etag: null, modified: null },
+            completed: stamp,
+          });
+        }
+      }
+      expect(dates.map((days) => days.length)).toEqual([372, 186, 31]);
+      expect(dates[2]).toEqual(Array.from({ length: 31 }, (_, i) => shiftDay(`${year}-12-01`, i)));
+    }
   });
   it('counts local days, including 23 and 25 hour days', () => {
     for (const [d, hours] of [
@@ -93,7 +132,7 @@ describe('publication opportunities', () => {
     for (const [prior, jitter, minutes] of [
       [undefined, 0, 15],
       [undefined, 1, 18],
-      [15, 1, 240],
+      [15, 1, 90],
     ] as const) {
       const result = scheduleResult(
         failure,
@@ -113,21 +152,68 @@ describe('publication opportunities', () => {
       'utf8',
     );
     for (const guard of [
-      "cron: '17 3,7,11,15,19,23 * * *'",
+      "cron: '17 1,3,5,7,9,11,13,15,17,19,21,23 * * *'",
       "vars.SOURCE_REFRESH_ENABLED == 'true'",
       "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
       "if: github.event_name == 'schedule' || inputs.publish",
       "if: github.event_name == 'workflow_dispatch' && !inputs.publish",
+      '[[ "$ENABLED" != true || "$GITHUB_REF" != "$TRUSTED_REF" ]]',
       'default: false',
       'environment: source-refresh',
       'contents: read',
       'cancel-in-progress: false',
-      'pnpm install --frozen-lockfile',
+      'pnpm install --frozen-lockfile --ignore-scripts',
       'pnpm sources:check --due',
       'pnpm sources:refresh --due',
     ])
       expect(file).toContain(guard);
+    expect(file.match(/uses: [^@]+@[a-f0-9]{40} # v4/g)).toHaveLength(3);
+    expect(file.indexOf('[[ "$ENABLED"')).toBeLessThan(file.indexOf('uses:'));
     expect(file).not.toMatch(/pull_request|migration|sources:migrate|--all|--area|--household/i);
     expect(file.match(/secrets\.SOURCE_REFRESH_DATABASE_URL/g)).toHaveLength(1);
   });
 });
+
+it.each([1, 2, 4, 8, 24])(
+  'can try the next opportunity after %i failures across midnight and restart',
+  (n) => {
+    const step = 120 * 60000;
+    const start = Date.parse('2030-12-01T21:17Z');
+    const rules = activePolicy({ kind: 'household' }, policy);
+    const failure = checked('rule', 'https://fixture.invalid/', undefined, iso(start), 0, {
+      failure: 'outage',
+      review: false,
+      observed: null,
+    });
+    let resource = failure;
+    let requests = 0;
+    for (let i = 0; i < n; i++) {
+      const now = new Date(start + i * step);
+      expect(eligibility(resource, now, 'active', rules, false).due).toBe(true);
+      requests++;
+      resource = JSON.parse(
+        JSON.stringify(scheduleResult(failure, resource, now, 'active', rules, false, () => 1)),
+      );
+      expect(eligibility(resource, now, 'active', rules, false).due).toBe(false);
+    }
+    expect(requests).toBe(n);
+    const now = new Date(start + n * step);
+    expect(eligibility(resource, now, 'active', rules, false).due).toBe(true);
+    const blocked = scheduleResult(
+      failure,
+      resource,
+      now,
+      'active',
+      rules,
+      false,
+      () => 1,
+      iso(now.getTime() + 3 * step),
+    );
+    expect(
+      eligibility(blocked, new Date(now.getTime() + 2 * step), 'active', rules, false).due,
+    ).toBe(false);
+    expect(
+      eligibility(blocked, new Date(now.getTime() + 3 * step), 'active', rules, false).due,
+    ).toBe(true);
+  },
+);

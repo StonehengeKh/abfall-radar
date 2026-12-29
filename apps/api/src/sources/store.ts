@@ -139,28 +139,52 @@ export const checkSchema = async (pool: Pool, write: boolean) => {
 
 // One SQL statement sees a single committed MVCC snapshot. Even a missing
 // scope checks the migration level before the reader accepts an empty result.
-export const readHead = async (pool: Pool, key: Scope): Promise<Head | undefined> => {
+export type HeadReader = (pool: Pool, key: Scope) => Promise<Head | undefined>;
+interface Lookup {
+  key: Scope;
+  previous: Head | undefined;
+}
+
+export const readHead: HeadReader = async (pool, key) => {
+  const [decode] = await readHeads(pool, [{ key, previous: undefined }]);
+  if (!decode) throw Error('Missing source result.');
+  return decode();
+};
+
+// Decode each result independently so malformed stored evidence in one area
+// cannot poison the entire batch. WITH ORDINALITY keeps the lookup order.
+export const readHeads = async (pool: Pool, lookups: readonly Lookup[]) => {
   // A bridge reader can run before migration 002. Only an exact 001
   // history may take that route. Missing relations on 002 fail closed.
   const query = (legacy: boolean) =>
     pool.query<{ history: unknown; head: unknown }>(
       `
  SELECT (${historyQuery}) AS history,
-   (SELECT jsonb_build_object(
+   (SELECT CASE WHEN o.generation=q.gen AND p.fingerprint=q.hash AND o.completed_at=q.completed
+    THEN to_jsonb('unchanged'::text) ELSE jsonb_build_object(
       'declaration',${
         legacy
           ? 'NULL::jsonb'
           : `(SELECT jsonb_build_object(
         'generation',generation,'revision',revision,'fingerprint',fingerprint,'definition',definition)
-        FROM ar_source.declaration WHERE provider=$1 AND scope=$2 ORDER BY generation DESC LIMIT 1)`
+        FROM ar_source.declaration WHERE provider=q.provider AND scope=q.scope ORDER BY generation DESC LIMIT 1)`
       },
       'generation',o.generation,'version',o.version,'resources',o.resources,
       'completedAt',to_char(o.completed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
       'acceptedAt',to_char(p.accepted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-      'fingerprint',p.fingerprint,'state',p.state)
+      'fingerprint',p.fingerprint,'state',p.state) END
     FROM ar_source.observation o LEFT JOIN ar_source.publication p USING(provider,scope,version)
-    WHERE o.provider=$1 AND o.scope=$2 ORDER BY generation DESC LIMIT 1) AS head`,
-      [key.provider, key.scope],
+    WHERE o.provider=q.provider AND o.scope=q.scope ORDER BY generation DESC LIMIT 1) AS head
+    FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[], $5::timestamptz[])
+      WITH ORDINALITY AS q(provider,scope,gen,hash,completed,position)
+    ORDER BY q.position`,
+      [
+        lookups.map(({ key }) => key.provider),
+        lookups.map(({ key }) => key.scope),
+        lookups.map(({ previous }) => (legacy ? null : previous?.generation)),
+        lookups.map(({ previous }) => previous?.fingerprint),
+        lookups.map(({ previous }) => previous?.completedAt),
+      ],
     );
   let legacy = false;
   const { rows } = await query(false).catch((error: unknown) => {
@@ -169,10 +193,17 @@ export const readHead = async (pool: Pool, key: Scope): Promise<Head | undefined
     return query(true);
   });
   const row = rows[0];
-  if (!row) throw Error('No schema.');
+  if (!row || rows.length !== lookups.length) throw Error('No schema.');
   verifyHistory(row.history, legacy, true);
-  if (row.head === null) return undefined;
-  const head = rowSchema.parse(row.head);
+  return rows.map((result, index) => () => decodeHead(result.head, lookups[index]?.previous));
+};
+
+const decodeHead = (value: unknown, previous?: Head): Head | undefined => {
+  if (value === null) return undefined;
+  // Observations are append-only. Every change (including declaration
+  // activation or a failed check) inserts a new generation in the same commit.
+  if (previous && value === 'unchanged') return previous;
+  const head = rowSchema.parse(value);
   if (
     (head.declaration &&
       (head.declaration.generation > head.generation ||

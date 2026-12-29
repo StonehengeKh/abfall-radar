@@ -260,6 +260,19 @@ const readJson = async (response: Response): Promise<BodyRead> => {
 const isAbortError = (error: unknown): boolean =>
   error instanceof Error && error.name === 'AbortError';
 
+// Keep raw headers inside the transport. An unrepresentably long delay
+// must never wrap around into permission to retry immediately.
+const retryHint = (response: Response) => {
+  const raw = response.headers.get('retry-after')?.trim();
+  if (!raw) return {};
+  if (/^\d+$/.test(raw))
+    return { retryAfterMs: Math.min(Number.MAX_SAFE_INTEGER, Number(raw) * 1000) };
+  const stamp = Date.parse(raw);
+  if (Number.isFinite(stamp) && new Date(stamp).toUTCString() === raw)
+    return { retryAfterMs: Math.max(0, stamp - Date.now()) };
+  return {};
+};
+
 export const createApiClient = ({
   baseUrl,
   fetch: fetchImpl,
@@ -337,8 +350,9 @@ export const createApiClient = ({
       }
 
       if (!response.ok) {
+        const hint = retryHint(response);
         if (!hasContentType(response, PROBLEM_CONTENT_TYPE)) {
-          return failure({ kind: 'invalid_response', operation, status: response.status });
+          return failure({ kind: 'invalid_response', operation, status: response.status, ...hint });
         }
 
         const body = await readJson(response);
@@ -350,6 +364,7 @@ export const createApiClient = ({
               kind: 'invalid_response',
               operation,
               status: response.status,
+              ...hint,
             },
           );
         }
@@ -359,8 +374,11 @@ export const createApiClient = ({
         // A malformed error body becomes an explicit invalid response rather than a partially trusted
         // object, because a half-read problem is not something to base a message on.
         return problem.success
-          ? failure(toProblemFailure({ operation, status: response.status, problem: problem.data }))
-          : failure({ kind: 'invalid_response', operation, status: response.status });
+          ? failure({
+              ...toProblemFailure({ operation, status: response.status, problem: problem.data }),
+              ...hint,
+            })
+          : failure({ kind: 'invalid_response', operation, status: response.status, ...hint });
       }
 
       if (!hasContentType(response, JSON_CONTENT_TYPE)) {

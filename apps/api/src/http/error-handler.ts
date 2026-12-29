@@ -30,6 +30,7 @@ const sendProblem = (
     ...options,
   });
 
+  if (code === 'SERVICE_BUSY' || code === 'STORAGE_UNAVAILABLE') reply.header('Retry-After', '1');
   return reply.status(problem.status).type(PROBLEM_CONTENT_TYPE).send(problem);
 };
 

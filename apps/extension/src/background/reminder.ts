@@ -1,6 +1,7 @@
 import {
   type CollectionEvent,
   collapseIdentities,
+  eligibleHousehold,
   eventViolation,
   HouseholdBinSchema,
   isPermittedCollectionMode,
@@ -18,6 +19,7 @@ import { consoleGatewayLogger, type GatewayLogger } from '@/src/background/logge
 import {
   type CollectionEventPayload,
   declaresCollectionMode,
+  type GatewayFailure,
   type ScheduleProvenance,
 } from '@/src/messaging/contract';
 import type { SourceCalendar } from '@/src/schedule/capability';
@@ -37,12 +39,16 @@ import {
 } from '@/src/storage/reminder-state';
 import { holdingCache } from '@/src/storage/schedule-cache';
 import type { AppSettings, ServiceAreaSelection } from '@/src/storage/settings';
-import { invalidateSelectionIfMatches, readSettingsState } from '@/src/storage/settings-repository';
+import {
+  decideWithSettings,
+  invalidateSelectionIfMatches,
+} from '@/src/storage/settings-repository';
 import {
   currentWithdrawalEpoch,
   withdrawalStatus,
   withdrawnSince,
 } from '@/src/storage/withdrawal-epoch';
+import { armRecovery, type Recovery, retryDelay } from './reminder-recovery';
 
 /**
  * The collection reminder.
@@ -85,6 +91,7 @@ export const getNextReminderTimestamp = (time: string, referenceDate = new Date(
 
 export interface ReminderDependencies {
   readonly gateway: Gateway;
+  readonly waitForRetry?: (ms: number) => Promise<void>;
   readonly now?: () => Date;
   readonly logger?: GatewayLogger;
 }
@@ -112,7 +119,14 @@ export interface ReminderDependencies {
  */
 export const scheduleNextReminder = async (settings?: AppSettings): Promise<void> => {
   if (settings === undefined) {
-    const state = await readSettingsState();
+    const state = await decideWithSettings((value) => value);
+    if (!state) {
+      // Do not clear an existing alarm or schedule from defaults on a failed read.
+      consoleGatewayLogger.warn('AbfallRadar could not read reminder settings', {
+        operation: 'scheduleNextReminder',
+      });
+      return;
+    }
 
     if (state.status === 'unsupported_version') {
       /**
@@ -269,49 +283,20 @@ const dueCollections = (
  * change the lead time or the configured time, or hide a waste type, and the run in flight would still
  * deliver a notification assembled from settings that no longer exist.
  *
- * So the run's inputs are fingerprinted at the start and compared against storage again at the final
- * decision point. Anything that would have changed what this notification says, or whether it was due at
- * all, makes the run **superseded**: it notifies about nothing and records nothing, leaving the next run —
- * scheduled from the settings that actually apply — free to remind correctly.
- *
- * The weekday is included, not just the binding, because a confirmed Monday and a confirmed Tuesday
- * produce different days from the same rules. `reminderTime` is included although it only moves the alarm:
- * a saved change reschedules the alarm, and a run started by the old one should let the new one speak.
+ * Changes to the location, alarm or waste filter supersede the entire run. Recheck
+ * the household separately so a bin withdrawal never drops a valid official action.
+ * The queue covers the final read and invocation, not the notification promise.
  */
 const reminderInputsOf = (settings: AppSettings): string =>
   JSON.stringify([
     settings.selection === null
       ? null
       : [settings.selection.providerId, settings.selection.serviceAreaId],
-    settings.household === null
-      ? null
-      : [
-          settings.household.providerId,
-          settings.household.serviceAreaId,
-          settings.household.weekday,
-        ],
     settings.remindersEnabled,
     settings.reminderDaysBefore,
     settings.reminderTime,
     [...settings.visibleWasteTypes].sort(),
   ]);
-
-/**
- * Whether the settings this run was built from are still the settings in storage.
- *
- * Read immediately before notifying, from the same repository every writer goes through, so the answer is
- * the current one rather than the one this run started with. Unsupported stored settings count as changed:
- * a newer build has written them, and this build cannot say the run still matches what they mean.
- */
-const stillCurrent = async (inputs: string): Promise<boolean> => {
-  const state = await readSettingsState();
-
-  // Enabled is required in its own right: two equal readings of settings that have reminders off are not permission
-  // (closure review of revision 2, finding 6).
-  return state.status === 'unsupported_version'
-    ? false
-    : state.settings.remindersEnabled && reminderInputsOf(state.settings) === inputs;
-};
 
 /**
  * The calculated household collections due on the reminder day, if any.
@@ -345,20 +330,18 @@ const dueHouseholdCollections = async (
   now: Date,
   /** The official calendar's zone when it is known. Rules in another zone answer for another day, so they say nothing. */
   officialZone: string | undefined,
+  onFailure: (failure: GatewayFailure) => void,
 ): Promise<DueHousehold | null> => {
   const setup = settings.household;
 
-  if (
-    setup === null ||
-    setup.providerId !== selection.providerId ||
-    setup.serviceAreaId !== selection.serviceAreaId
-  ) {
+  if (!eligibleHousehold(setup, selection)) {
     return null;
   }
 
   const result = await gateway.getHouseholdRules(setup.providerId);
 
   if (!result.ok) {
+    onFailure(result.failure);
     // Unreadable says nothing at all, and an unprompted message naming a day somebody should act on
     // must never be a guess.
     return null;
@@ -502,10 +485,12 @@ const refreshSchedule = async (
   gateway: Gateway,
   selection: ServiceAreaSelection,
   now: Date,
+  onFailure: (failure: GatewayFailure) => void,
 ): Promise<RefreshOutcome> => {
   const providers = await gateway.listProviders();
 
   if (!providers.ok) {
+    onFailure(providers.failure);
     return { kind: 'unavailable' };
   }
 
@@ -525,6 +510,7 @@ const refreshSchedule = async (
   const areas = await gateway.listServiceAreas(selection.providerId);
 
   if (!areas.ok) {
+    onFailure(areas.failure);
     return { kind: 'unavailable' };
   }
 
@@ -559,6 +545,7 @@ const refreshSchedule = async (
     to: target.range.to,
   });
 
+  if (!events.ok) onFailure(events.failure);
   return { kind: events.ok ? 'refreshed' : 'unavailable', timeZone: calendar.timeZone };
 };
 
@@ -799,34 +786,75 @@ const localDateOrUndefined = (timeZone: string, at: Date): string | undefined =>
   }
 };
 
-type RunOutcome = 'done' | 'rolled_over';
+type RunOutcome = 'done' | 'rolled_over' | 'gained' | { delay: number; ticket: Recovery };
 
-/**
- * One reminder for the selected area: at most one notification, about one morning, decided where no cache write of this
- * worker can overtake it.
- *
- * A run that reaches its last check after the source-local midnight has passed since it read the clock was deciding
- * about a day that is now today, and would announce it as "tomorrow" (closure review of revision 3, finding F). It does
- * not act; it is run **once** more from a fresh reading of the clock, which decides about the day that is now tomorrow.
- * Once, so a clock that keeps jumping cannot turn an alarm into a loop.
- */
-export const showReminder = async (dependencies: ReminderDependencies): Promise<void> => {
-  if ((await remindOnce(dependencies)) === 'rolled_over') {
-    await remindOnce(dependencies);
+interface Decision {
+  readonly since: number;
+  inputs?: string;
+  recovered: boolean;
+}
+
+// Never wait while holding the cache or settings lock. Each re-entry
+// spends a different, non-renewable allowance and recomputes both parts
+// for the same selection, including any intervening cancellation.
+export const showReminder = async (
+  dependencies: ReminderDependencies,
+  resume?: Recovery,
+): Promise<void> => {
+  const now = dependencies.now ?? (() => new Date());
+  const decision: Decision = {
+    since: currentWithdrawalEpoch(),
+    recovered: !!resume,
+    ...(resume ? { inputs: resume.inputs } : {}),
+  };
+  const current = (ticket: Recovery) => {
+    const age = now().getTime() - ticket.start;
+    return age >= 0 && age <= 60000;
+  };
+  if (resume && !current(resume)) return;
+  let rechecked = false;
+  let rolled = false;
+  let disarm: (() => Promise<void>) | undefined;
+  try {
+    for (;;) {
+      const outcome = await remindOnce(dependencies, decision);
+      if (outcome === 'done') return;
+      if (outcome === 'rolled_over') {
+        if (rolled) return;
+        rolled = true;
+      } else if (outcome === 'gained') {
+        if (rechecked) return;
+        rechecked = true;
+      } else {
+        if (decision.recovered) return;
+        decision.recovered = true;
+        disarm = await armRecovery(outcome.ticket);
+        const wait =
+          dependencies.waitForRetry ??
+          ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+        await wait(outcome.delay);
+        if (!current(outcome.ticket)) return;
+      }
+    }
+  } finally {
+    await disarm?.();
   }
 };
-
-const remindOnce = async ({
-  gateway,
-  now = () => new Date(),
-  logger = consoleGatewayLogger,
-}: ReminderDependencies): Promise<RunOutcome> => {
+const remindOnce = async (
+  { gateway, now = () => new Date(), logger = consoleGatewayLogger }: ReminderDependencies,
+  decision: Decision,
+): Promise<RunOutcome> => {
   /*
    * Captured before anything the run decides from is read, so a withdrawal of the area that begins at any later point —
    * during the settings read, a refresh, the household rules or the final hold — is seen by the last check (finding C).
    */
-  const since = currentWithdrawalEpoch();
-  const state = await readSettingsState();
+  const { since } = decision;
+  const unreadable = () => {
+    logger.warn('AbfallRadar could not read reminder settings', { operation: 'showReminder' });
+    return 'done' as const;
+  };
+  const state = await decideWithSettings((value) => value);
+  if (!state) return unreadable();
 
   if (state.status === 'unsupported_version') {
     /**
@@ -858,6 +886,13 @@ const remindOnce = async ({
    * again at the final decision point, so a run overtaken by a save says nothing.
    */
   const inputs = reminderInputsOf(settings);
+  const reconsider = decision.inputs !== undefined;
+  decision.inputs ??= inputs;
+  if (inputs !== decision.inputs) return 'done';
+  let delay: number | undefined;
+  const onFailure = (failure: GatewayFailure) => {
+    if (!decision.recovered) delay = retryDelay(failure);
+  };
   /**
    * One reading of the clock for the whole decision. Every derivation below reads this value, and the final check
    * compares the day it gives against a fresh reading, so a run cannot decide in one source-local day and act in the next.
@@ -898,8 +933,8 @@ const remindOnce = async ({
    */
   // The durable reader does no municipal I/O. Consult it even for a
   // positive cache hit so an accepted cancellation can stop delivery.
-  if (cachedDue.length === 0 || restored?.schedule.provenance.publication) {
-    const refreshed = await refreshSchedule(gateway, selection, at);
+  if (reconsider || cachedDue.length === 0 || restored?.schedule.provenance.publication) {
+    const refreshed = await refreshSchedule(gateway, selection, at, onFailure);
 
     if (refreshed.kind === 'withdrawn') {
       return 'done';
@@ -912,7 +947,17 @@ const remindOnce = async ({
     return 'done';
   }
 
-  const household = await dueHouseholdCollections(gateway, settings, selection, at, officialZone);
+  if (delay !== undefined) return { delay, ticket: { inputs, start: now().getTime() } };
+  const household = await dueHouseholdCollections(
+    gateway,
+    settings,
+    selection,
+    at,
+    officialZone,
+    onFailure,
+  );
+  if (delay !== undefined) return { delay, ticket: { inputs, start: now().getTime() } };
+  const originallyEligible = eligibleHousehold(settings.household, selection);
 
   /**
    * The final decision, taken where no cache write of this worker can overtake it.
@@ -923,9 +968,9 @@ const remindOnce = async ({
    * cancellation stored by a concurrent refresh either lands before this decision and is honoured, or waits until the
    * notification exists.
    *
-   * What this does not claim: a write made by another worker instance, or a settings save completing after the
-   * settings are re-read but before the notification is created, is not excluded — settings are linearized at that
-   * read. Across a worker that is killed between creating the notification and recording it, the morning can be
+   * Settings saves through this worker are serialized through notification submission. Other worker
+   * instances and direct external storage writes are outside that queue.
+   * Across a worker that is killed between creating the notification and recording it, the morning can be
    * notified again on restart: delivery is at least once, never exactly once.
    */
   return holdingCache(async (read): Promise<RunOutcome> => {
@@ -972,7 +1017,14 @@ const remindOnce = async ({
     ].sort(compareEvents);
 
     if (due.length === 0) {
-      return 'done';
+      if (originallyEligible) return 'done';
+      return decideWithSettings((latest) =>
+        latest?.status === 'ready' &&
+        reminderInputsOf(latest.settings) === inputs &&
+        eligibleHousehold(latest.settings.household, selection)
+          ? ('gained' as const)
+          : ('done' as const),
+      );
     }
 
     const notification = reminderNotificationFor(due, new Set(calculated.map((event) => event.id)));
@@ -993,39 +1045,55 @@ const remindOnce = async ({
       return 'done';
     }
 
-    if (!(await stillCurrent(inputs))) {
-      /*
-       * Superseded while this run was in flight, or switched off. Nothing is notified, and — just as importantly —
-       * nothing is recorded as shown: marking the morning done here would silence the run that the new settings
-       * deserve, turning a stale request into a permanently missed reminder.
-       */
-      return 'done';
-    }
+    // A changed household answer invalidates only the calculated part. Rebuild
+    // the instructions from official events alone, including any drop-offs.
+    const action = await decideWithSettings((latest) => {
+      if (!latest) return unreadable();
+      if (
+        latest.status !== 'ready' ||
+        !latest.settings.remindersEnabled ||
+        reminderInputsOf(latest.settings) !== inputs
+      )
+        return 'done' as const;
+      const active = latest.settings.household;
+      const eligible = eligibleHousehold(active, selection);
+      if (eligible && !originallyEligible) return 'gained' as const;
+      // A replacement weekday can add a different bin to this morning. Do
+      // not consume its deduplication key with a decision for the old day.
+      if (eligible && active.weekday !== settings.household?.weekday) return 'done' as const;
+      const payload =
+        calculated.length === 0 || eligible
+          ? notification
+          : reminderNotificationFor(official, new Set());
+      if (!payload) return 'done' as const;
+      if (areaWithheld(selection, since)) {
+        return 'done' as const;
+      }
 
-    /*
-     * The act itself. Nothing is awaited between these checks, accepting the morning and invoking `create`, so a
-     * withdrawal that began before this point blocks it, a run that crossed midnight decides again instead, and a second
-     * alarm — waiting for this hold — finds the morning accepted however its recording below ends (closure review of
-     * revision 2, findings 5 and 7). That invocation is the linearization point this build controls; whether and when
-     * the operating system shows a banner is not.
-     */
-    if (areaWithheld(selection, since)) {
-      return 'done';
-    }
+      if (localDateOrUndefined(zone, now()) !== today) {
+        return 'rolled_over' as const;
+      }
 
-    if (localDateOrUndefined(zone, now()) !== today) {
-      return 'rolled_over';
-    }
+      acceptReminder(reminderKey);
 
-    acceptReminder(reminderKey);
-
+      try {
+        return {
+          submitted: browser.notifications.create(reminderKey, {
+            type: 'basic',
+            iconUrl: browser.runtime.getURL('/icons/128.png'),
+            title: payload.title,
+            message: payload.message,
+          }),
+        };
+      } catch {
+        forgetAcceptedReminder(reminderKey);
+        logger.warn('AbfallRadar could not show a reminder', { operation: 'showReminder' });
+        return 'done' as const;
+      }
+    });
+    if (typeof action === 'string') return action;
     try {
-      await browser.notifications.create(reminderKey, {
-        type: 'basic',
-        iconUrl: browser.runtime.getURL('/icons/128.png'),
-        title: notification.title,
-        message: notification.message,
-      });
+      await action.submitted;
     } catch {
       // Refused by the browser — permission withdrawn, or the platform declined it. Reported without its error,
       // which can carry platform detail, and **not** recorded as shown, so a later alarm reminds again.

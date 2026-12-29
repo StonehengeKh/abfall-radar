@@ -1500,9 +1500,7 @@ any required scope has no fresh coverage today or its first continuous stretch e
 60 days. Each check starts from the last successful verification in the configured time zone.
 A deadline saved last week cannot suppress entry into a faster window. Press, rule index and
 transition checks are daily. Existing official editions and household attestations keep the
-six-hour API constraint. Twelve-hour spacing cannot support it. Use four-hour opportunities
-and revalidate active evidence when two hours old so the next opportunity would reach expiry.
-Execution delays can still cause expiry. Preserve the stale and withholding rules.
+six-hour API constraint. Phase 6 supersedes the initial four-hour trigger interval.
 
 The Node adapter verifies the municipal component, count, pages, area, year and reviewed
 path together. An index and a child are different representations. A valid index can reveal
@@ -1528,6 +1526,98 @@ uptime. An Actions concurrency group cannot serialize an operator's local proces
 A second publication service or a queue would duplicate the existing domain and database
 fences. Treating a new URL as authority would bypass the reviewed coverage, identity and
 delivery constraints.
+
+## Phase 6 reliability and operating boundaries
+
+Use two-hour UTC opportunities. A household group becomes due after 90 minutes so a
+small start-time variation does not skip the next slot. A missed slot normally means four
+hours between successes. Keep calendars at about six passes per day by making them due
+after three hours. They have a bounded stale fallback. Check a reviewed but unlisted new
+binding again at 90 minutes, subject to backoff. The normal annual and daily policy still
+uses civil dates. Increasing the TTL would misrepresent evidence. Fetching every resource
+on every trigger would roughly double the dominant calendar traffic. Cap local exponential
+backoff for this provider at 90 minutes including jitter. Preserve later upstream deadlines.
+A long outage still expires the evidence. There is no catch-up loop.
+
+A duplicate of the same identity cannot admit a new calendar. By itself it provides no
+conflicting evidence against an already admitted one. Competing locations and different
+identities at a path remain blocking. A period, list label and title do not establish all the
+published streams, location aliases or exceptional delivery times. All 34 current files for
+2027 have the same calendar name. Keep the reviewed declaration as the authority for a
+new scope. Never use per-file date extrema as a coverage claim.
+
+Normalize Unicode dash typography before parsing a spaced title separator. Keep the
+declared location, year, area, media type and conflict checks. Inspect linked press pages
+and the archive under the municipal origin. Recognize the deferred navigation tile by its
+component path and exact destination. Hidden articles and templates remain outside the
+evidence boundary. Keep unresolved
+decisions by dated slug, with the path and digest of visible content and references.
+Editorial attention after a successful check is distinct from a failed crawl or an actual
+rule mismatch. A person must reconcile material changes before approving a notice.
+No date or transcription advances automatically.
+
+### Phase 6 revision 1 household eligibility
+
+Extend ADR 0007's local weekday premise. The operator's
+[Christmas notice](https://servicebetrieb.koblenz.de/presse/2026-12-15-vorverlegung-mo-fr-reviere-der-leerung-der-biotonnen-wegen-weihnachten/)
+also affects residual waste where operational constraints prevented installation of a
+brown bin. A weekday or district cannot identify that case. No full alternative calendar
+was established. Ask about bin availability without an address, a default or a network
+request. The shared two-bin calculator accepts only explicit `both` with a confirmed
+weekday. Each application checks the provider and area binding before requesting rules.
+Grey-only, unsure, missing or malformed answers grant no calculated collections.
+The official stream, delivery policy, API and municipal provenance are unchanged.
+
+Web setup v2 and extension settings v5 retain the v1 and v4 weekdays respectively,
+with a null profile. A failed migration write leaves the same safe interpretation on
+the next read. Earlier extension migrations still start without household data. A stale
+draft must match both saved answers. Under the cache hold, serialize the last settings
+read and notification invocation with writes. If eligibility was withdrawn, rebuild from
+official events alone. A newly eligible weekday supersedes the whole run because a
+different bin may now be due. Release the queue before waiting for browser acknowledgement.
+No popup warning can enforce the background alarm. A server profile would collect
+unnecessary user data.
+
+### Phase 6 revision 1 database reads
+
+Keep `/health` independent of storage. Use the non-cacheable operational `/ready` as
+a separate release check. Verify the migration history, reader access, scoped heads and
+a usable projection without downloading anything. A degraded source alone should not
+cause a hosting restart. Preserve the v1 contract and explicit local mode.
+
+A cached response could outlive a cancellation or a household verification. Instead
+batch pending provider/scope pairs in one SQL snapshot. Freeze the group before
+dispatch. Reuse an immutable decoded ledger only when PostgreSQL confirms the schema,
+generation, publication fingerprint and completion time in that statement. A caller
+arriving after dispatch waits for a new snapshot. One statement at a time prevents
+a delayed result from replacing a newer hint. This adds no cache visibility interval.
+A commit racing a read can still occur after its snapshot.
+A declaration activation, failure or verification always advances generation.
+Recompute the requested range and age for each caller. Never fall back to a hint
+on failure. Bound memory, admission and probe traffic per API process independently
+of forwarded addresses. Keep liveness free of database work.
+
+Charge the database dispatch, rather than charging each synchronized user for a
+conditional check. A larger per-request burst would still lose legitimate reminders,
+and a shared response TTL could conceal a cancellation. A bounded waiting group
+absorbs ordinary peaks without extra infrastructure. Expose saturation separately
+from database failure and source problems. See [read limits](../deployment/source-storage.md#schedule-read-limits).
+
+Before recording a morning, the worker can spend one brief recovery attempt on
+transient service failure, one fresh decision on gained eligibility and one on day
+rollover. Release locks before re-entry. Re-read the current settings and schedule,
+including durable cancellations. A withdrawn profile removes only calculated bins.
+Do not consume the morning with a stale official-only decision when household
+confirmation is gained in flight. Once submitted, a later edit cannot create another
+notification for that morning.
+
+Maintenance uses existing schema 003 and the migration role under the migration and
+publisher fences. A dry run is read-only. Keep semantic versions, declarations, discovery,
+failures, reviews, changes of evidence and latest ordering witnesses. Only consecutive
+equivalent clean observations within one UTC day and old uneventful paired triggers are
+eligible. An advisory count alone can expire with a pair because discovery owns the
+complete item history independently of the trigger. A time-only TTL or cascading deletion could remove replay protection. Never
+schedule this operation. See the [retention procedure](../deployment/source-storage.md#maintenance).
 
 ## Consequences
 

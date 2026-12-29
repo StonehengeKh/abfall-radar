@@ -1309,7 +1309,11 @@ describe('the local cache invalidation', () => {
       // live anyway (closure review 3, finding B case 3).
       expect(live).toMatchObject({
         ok: false,
-        failure: { kind: 'withheld', periods: [{ ...RANGE, state: 'unavailable' }] },
+        failure: {
+          kind: 'withheld',
+          storageFailure: true,
+          periods: [{ ...RANGE, state: 'unavailable' }],
+        },
       });
       expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });
     });
@@ -1432,7 +1436,11 @@ describe('the local cache invalidation', () => {
       // live anyway (closure review 3, finding B case 3).
       expect(live).toMatchObject({
         ok: false,
-        failure: { kind: 'withheld', periods: [{ ...RANGE, state: 'unavailable' }] },
+        failure: {
+          kind: 'withheld',
+          storageFailure: true,
+          periods: [{ ...RANGE, state: 'unavailable' }],
+        },
       });
       // And the withdrawal is still recorded, durably.
       expect(Object.keys(await tombstones())).toHaveLength(1);
@@ -2097,7 +2105,11 @@ describe('the local cache invalidation', () => {
       // live anyway (closure review 3, finding B case 3).
       expect(live).toMatchObject({
         ok: false,
-        failure: { kind: 'withheld', periods: [{ ...RANGE, state: 'unavailable' }] },
+        failure: {
+          kind: 'withheld',
+          storageFailure: true,
+          periods: [{ ...RANGE, state: 'unavailable' }],
+        },
       });
       // And still withheld from restoration, because the withdrawal was never lifted.
       expect(await gateway.handle(RESTORE_REQUEST)).toEqual({ ok: true, data: null });

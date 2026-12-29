@@ -87,7 +87,8 @@ export const uncoveredNotice = (
 ): string => {
   const days = formatCalendarPeriod(locale, period.from, period.to);
 
-  if (isUnreadable(period.state)) {
+  if (period.state === 'invalid') return messages.uncovered.invalid(days);
+  if (period.state === 'unavailable') {
     return messages.uncovered.unreadable(days);
   }
 

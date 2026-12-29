@@ -89,6 +89,7 @@ From a second terminal check the running server. Adjust the dates to the publish
 
 ```sh
 curl -fsS 'http://127.0.0.1:3210/health'
+curl -fsS 'http://127.0.0.1:3210/ready'
 curl -fsS 'http://127.0.0.1:3210/api/v1/providers/koblenz-servicebetrieb/service-areas/koblenz-neuendorf/collection-events?from=2026-12-23&to=2027-01-31&coverage=partial'
 curl -fsS 'http://127.0.0.1:3210/api/v1/providers/koblenz-servicebetrieb/household-rules'
 ```
@@ -128,9 +129,9 @@ superuser privileges, schema creation or public schema writes with either applic
 
 | Environment variable | Only needed by | Minimum privileges |
 | --- | --- | --- |
-| `SOURCE_MIGRATION_DATABASE_URL` | `sources:migrate` | CONNECT and CREATE on the dedicated database, ownership of `ar_source` and its objects |
+| `SOURCE_MIGRATION_DATABASE_URL` | `sources:migrate` and maintenance apply | CONNECT and CREATE on the dedicated database, ownership of `ar_source` and its objects |
 | `SOURCE_REFRESH_DATABASE_URL` | `sources:refresh` | CONNECT, schema USAGE, SELECT on all six tables and INSERT on publication, observation, declaration, discovery and refresh_run |
-| `SOURCE_READ_DATABASE_URL` | API, `sources:status`, `sources:check` | CONNECT, schema USAGE, SELECT on all six tables |
+| `SOURCE_READ_DATABASE_URL` | API, `sources:status`, `sources:check` and maintenance preview | CONNECT, schema USAGE, SELECT on all six tables |
 
 Use a direct standard PostgreSQL endpoint and a URL of the form
 `postgresql://<role>:<encoded-password>@<host>:<port>/<database>?sslmode=verify-full`.
@@ -262,7 +263,89 @@ stops the batch. Check status after restoring access, including when a commit re
    rollback is a compensating publication backed by a stronger official revision or a reviewed
    higher declaration serial. Preserve high-water marks and history. Never point clients
    at an old generation or silently switch to local mode to hide an outage.
-6. Retention is indefinite, including trigger and discovery history. Monitor table sizes and review outstanding scopes.
-   No job purges historical data. Any future archival operation must explicitly preserve current
-   dependencies, all replay barriers, disputes, human declarations and the ability to investigate
-   prior corrections. After contention use the next due pass to plan against the new head.
+6. Keep history by default. Review growth and exceptional cases before using maintenance.
+
+## Maintenance
+
+Schema 003 already supports these operations. No migration or new grant is required.
+Use the reader URL for preview. Supply the migration URL only in the separate authorized
+maintenance session. Keep it out of Actions and the API. No automated job applies cleanup.
+
+```sh
+pnpm sources:maintain --days 90
+# Inspect cutoff and candidate counts, then in the owner session only
+pnpm sources:maintain --days 90 --apply
+pnpm sources:maintain --days 90
+```
+
+Retention defaults to 90 days, range 30–3650. Preview never deletes. Apply re-evaluates
+the candidates under the publisher and migration fences in a single transaction. Each pass
+removes at most 1,000 older equivalent unchanged observations and 1,000 uneventful
+started/completed run pairs. Repeat preview and authorized apply for remaining batches.
+A failed transaction rolls back. After losing confirmation, preview again before repeating.
+If blocked, wait for the other operation and inspect the active sessions. Do not terminate
+unrelated connections.
+
+Keep at least the last observation per UTC day. Only adjacent clean generations of one
+version with matching evidence, validators and checks and nondecreasing ordering stamps
+qualify. Declarations and their activation generations, publications, disputes, failures,
+all discovery records and interrupted runs remain. Retain the newest completion and
+pairs with publication, failure, blocked work or non-advisory review. A pair with only
+advisory reviews may expire. Its counters contain no item evidence. The article slug,
+digest and issues live in `ar_source.discovery` by provider, resource and generation,
+independently of the pair. Inspect those records when a notice outlives a run. Generation gaps after maintenance are normal. The latest head stays intact.
+This trades per-check timestamps inside an unchanged day for space. Skip cleanup when
+a full operational audit is required. PostgreSQL may reuse space without shrinking files.
+Monitor heap, TOAST and indexes, especially after new releases or repeated failures.
+
+```sql
+SELECT relname, pg_table_size(oid) AS table_bytes, pg_indexes_size(oid) AS index_bytes
+FROM pg_class WHERE relnamespace='ar_source'::regnamespace AND relkind='r'
+ORDER BY relname;
+```
+
+## Schedule read limits
+
+`SOURCE_READS_PER_SECOND` (1–100, default 8) caps schedule SQL dispatches per API
+process. Each dispatch checks up to 48 distinct provider and scope pairs in one
+snapshot, regardless of requested ranges. At most one group runs and one waits.
+The next group holds at most 512 callers for up to 1.5 seconds from its first
+arrival. At the default rate successive statements start at least 125 ms apart.
+An isolated request after an idle period can start immediately. Readiness has
+separate admission at one probe per second with a burst of twelve. Both share the
+four-connection pool. Use `/health` for liveness.
+
+Each queue can retain 48 hints of at most 512 KiB serialized UTF-8 per head for
+conditional reuse within 60 seconds. Larger heads are served without retention.
+Decoded objects can take more heap. Every group verifies schema and rereads the
+head or confirms its generation, completion time and publication fingerprint in
+PostgreSQL. A changed head arrives in the same statement. Always project the
+requested range and verification age again. On a database failure no hint can
+authorize a response. Keep append-only permissions. Restart readers after an
+administrative restore.
+
+Inspect the problem code alongside HTTP status and request ID.
+
+- 503 `SERVICE_BUSY` means the waiting group filled or expired. Check query
+  latency, load, pool saturation and host capacity before changing the limit.
+- 503 `STORAGE_UNAVAILABLE` means accepted storage cannot be read safely.
+  Check `/ready`, reader grants, migrations and connectivity. Both local errors
+  send `Retry-After: 1`. Shared pressure does not identify a client for a 429.
+- 503 `SOURCE_NOT_VERIFIED` indicates missing or expired household verification.
+  Inspect `pnpm sources:status`. A 503 `UPSTREAM_SOURCE_UNAVAILABLE` or 502
+  `UPSTREAM_SOURCE_INVALID` concerns municipal evidence. Inspect period states
+  on a partial 200 before treating missing dates as empty.
+
+Run `pnpm sources:test` on an isolated development host. The reminder-load suite
+exercises cold, warm and distributed access and a deliberately saturated group.
+Replicas multiply the budgets. Forwarded IPs carry no authority. Add edge controls
+and usage alerts before broad exposure. This protects PostgreSQL work, while
+catalogue traffic, response generation and sustained abusive demand can still
+consume compute or a hosted quota.
+
+For scale, 31 days of local two-edition December replay allocated about 16 MB of
+tables and indexes for the five source tables. Operational run pairs alone occupied
+0.29 MB. After a simulated retention horizon only two pairs remained and all
+155 discovery records remained. Allocation stayed flat immediately after deletion.
+Use the queries above and inspect size trends under real churn. Provision headroom
+for publication history, bloat, backups and outages before onboarding additional areas.

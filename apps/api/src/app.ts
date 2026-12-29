@@ -1,4 +1,5 @@
 import type { Writable } from 'node:stream';
+
 import {
   serializerCompiler,
   validatorCompiler,
@@ -80,12 +81,12 @@ export const buildApp = async (config: AppConfig, options: BuildAppOptions = {})
       reply.header('Cache-Control', 'no-store');
     });
   }
+  const storage = pool
+    ? persistentReader(pool, options.providerRuntime?.clock, config.sourceReadsPerSecond)
+    : undefined;
   app.decorate(
     'providerCatalogue',
-    createProviderCatalogue(
-      options.providerRuntime ?? {},
-      pool ? persistentReader(pool, options.providerRuntime?.clock) : undefined,
-    ),
+    createProviderCatalogue(options.providerRuntime ?? {}, storage),
   );
 
   if (config.docsEnabled) {
@@ -93,6 +94,14 @@ export const buildApp = async (config: AppConfig, options: BuildAppOptions = {})
     await registerDocs(app);
   }
 
+  // Operational route, outside the versioned public schedule contract.
+  app.get('/ready', { schema: { hide: true } }, async (_request, reply) => {
+    const state = storage ? await storage.ready() : { ready: true, status: 'local' };
+    return reply
+      .header('Cache-Control', 'no-store')
+      .code(state.ready ? 200 : 503)
+      .send(state);
+  });
   await app.register(healthRoutes);
   await app.register(providerRoutes, { prefix: API_V1_PREFIX });
   await app.register(collectionEventRoutes, { prefix: API_V1_PREFIX });

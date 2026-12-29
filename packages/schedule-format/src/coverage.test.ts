@@ -72,7 +72,7 @@ describe('the notice for a period that is not presented', () => {
     ],
     [
       'invalid',
-      'Die offiziellen Termine für 01.01.2027 – 31.01.2027 konnten gerade nicht geladen werden.',
+      'Die offiziellen Termine für 01.01.2027 – 31.01.2027 konnten nicht bestätigt werden. Unklare oder widersprüchliche Angaben werden nicht angezeigt.',
     ],
     [
       'not_published',
@@ -94,7 +94,11 @@ describe('the notice for a period that is not presented', () => {
   });
 
   it.each(['de', 'en', 'uk', 'ru'] as const)('has a sentence for every reason in %s', (locale) => {
-    for (const state of ['unavailable', 'not_published', 'fresh'] as const) {
+    const messages = SCHEDULE_MESSAGES[locale];
+    expect(uncoveredNotice(messages, locale, january('invalid'))).not.toEqual(
+      uncoveredNotice(messages, locale, january('unavailable')),
+    );
+    for (const state of ['unavailable', 'invalid', 'not_published', 'fresh'] as const) {
       const notice = uncoveredNotice(SCHEDULE_MESSAGES[locale], locale, january(state));
 
       expect(notice.length).toBeGreaterThan(20);

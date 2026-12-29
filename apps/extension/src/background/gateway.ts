@@ -178,12 +178,18 @@ export const toGatewayFailure = (failure: ApiFailure): GatewayFailure => {
         operation: failure.operation,
         status: failure.status,
         code: failure.code,
+        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
         requestId: failure.requestId,
       };
     case 'timeout':
       return { kind: 'timeout', operation: failure.operation, timeoutMs: failure.timeoutMs };
     case 'invalid_response':
-      return { kind: 'invalid_response', operation: failure.operation, status: failure.status };
+      return {
+        kind: 'invalid_response',
+        operation: failure.operation,
+        status: failure.status,
+        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+      };
     case 'network':
       return { kind: 'network', operation: failure.operation };
     case 'cancelled':
@@ -509,6 +515,7 @@ export const createGateway = ({
         readonly kind: 'withheld';
         readonly periods: readonly UncoveredPeriod[];
         readonly revalidate?: boolean;
+        readonly storageFailure?: true;
       }
     | { readonly kind: 'superseded' };
 
@@ -556,7 +563,7 @@ export const createGateway = ({
       // handed the answer as if it had been kept. Nothing about the error is logged: it could carry a payload.
       logCacheFailure(logger, CACHE_STORAGE_UNAVAILABLE);
 
-      return unknown;
+      return { ...unknown, storageFailure: true };
     }
 
     if (recorded.recovered) {
@@ -929,6 +936,7 @@ export const createGateway = ({
       const failure: GatewayFailure = {
         kind: 'withheld',
         operation: 'listCollectionEvents',
+        ...(outcome.storageFailure ? { storageFailure: true as const } : {}),
         periods: outcome.periods.map((period) => ({ ...period })),
       };
 

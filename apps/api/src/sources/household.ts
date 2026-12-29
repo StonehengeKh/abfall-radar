@@ -19,6 +19,7 @@ import {
   DeclarationConflict,
   fingerprint,
   type Head,
+  type HeadReader,
   type Plan,
   type Resource,
   readHead,
@@ -188,10 +189,13 @@ export const planHousehold = async (pool: Pool, runtime: Runtime): Promise<Plan>
   };
 };
 
-export const readHousehold = async (pool: Pool, clock: Clock) => {
-  const head = await readHead(pool, householdKey);
-  if (!head) throw Error('No household declaration.');
+export class UnverifiedHousehold extends Error {}
+
+export const readHousehold = async (pool: Pool, clock: Clock, load: HeadReader = readHead) => {
+  const head = await load(pool, householdKey);
+  if (!head) throw new UnverifiedHousehold('No household declaration.');
   const age = clock.now().getTime() - Date.parse(head.completedAt);
-  if (age < 0 || age >= FRESH_TTL_MS) throw Error('Household verification overdue.');
+  if (age < 0 || age >= FRESH_TTL_MS)
+    throw new UnverifiedHousehold('Household verification overdue.');
   return storedHousehold(head).rules;
 };

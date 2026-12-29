@@ -32,6 +32,21 @@ describe('municipal discovery', () => {
     expect(r.matched).toEqual([catalogueKey(edition)]);
     expect(r.issues[0]).toContain('review new location');
   });
+  it('distinguishes cosmetic changes and repeated identical evidence from competing locations', async () => {
+    const exact = await watch.inspect(watch.parse(html), async () => page(registered));
+    expect(exact.conflicts).toEqual([]);
+    expect(exact.matched).toEqual([]);
+    const cosmetic = await watch.inspect(watch.parse(html), async (u) =>
+      page(u.includes('page=1') ? { ...registered, title: 'Neuendorf - 2027.ics' } : unknown),
+    );
+    expect(cosmetic.matched).toEqual([catalogueKey(edition)]);
+    const competing = await watch.inspect(watch.parse(html), async (u) =>
+      page(
+        u.includes('page=1') ? registered : { ...registered, downloadHref: unknown.downloadHref },
+      ),
+    );
+    expect(competing.conflicts).toEqual([catalogueKey(edition)]);
+  });
   it('withholds ambiguous, moved, missing or unsupported catalogue identities', async () => {
     for (const pair of [
       [registered, registered],
@@ -91,4 +106,36 @@ describe('municipal discovery', () => {
       expect(reads).toBe(source.id === 'press' ? 1 : 0);
     }
   });
+});
+
+it('accepts equivalent title separators only with matching district, section and coverage', async () => {
+  const inspect = (title: string) =>
+    watch.inspect(watch.parse(html), async (u) =>
+      page(u.includes('page=1') ? { ...registered, title } : unknown),
+    );
+  for (const sep of [' – ', ' ‑ ', ' ‐ ', ' — ', ' - '])
+    expect((await inspect(`Neuendorf${sep}2027.ics`)).matched).toEqual([catalogueKey(edition)]);
+  for (const title of [
+    'Neuendorf – 2028.ics',
+    'Neuendorf-West – 2027.ics',
+    'Neuendorf – 2027.pdf',
+    'Neuendorf–2027.ics',
+    'Altstadt – 2027.ics',
+  ])
+    expect((await inspect(title)).matched).toEqual([]);
+});
+
+it('matches the reviewed Altstadt – 2026.ics typography against the 2026 section', async () => {
+  const district = koblenzServiceAreas.find((a) => a.areaName === 'Altstadt');
+  const current = district?.editions.find((e) => e.editionId === 'calendar-2026');
+  if (!district || !current) throw Error('Missing reviewed fixture');
+  const source = calendarDiscovery([{ ...district, editions: [current] }]);
+  const result = await source.inspect(source.parse(html.replace('2027', '2026')), async (u) =>
+    page(
+      u.includes('page=1')
+        ? { ...registered, title: 'Altstadt – 2026.ics', downloadHref: current.calendarUrl }
+        : unknown,
+    ),
+  );
+  expect(result.matched).toEqual([catalogueKey(current)]);
 });

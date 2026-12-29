@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { catalogueKey } from '@abfall-radar/data-providers/node';
 import type { Pool } from 'pg';
 import {
   type Assessment,
@@ -13,7 +14,7 @@ import type { Runtime } from './calendars';
 import { discover, latestDiscovery, saveDiscovery } from './discovery';
 import { sourceFailure } from './failure';
 import { details, keyFor } from './operations';
-import { eligibility, localDay, shortHorizon } from './policy';
+import { eligibility, localDay, nextCheck, shortHorizon } from './policy';
 import { checkSchema, fingerprint, publish, SchemaError } from './store';
 import { transport } from './transport';
 
@@ -53,11 +54,15 @@ const empty = () => ({
   unchanged: 0,
   published: 0,
   pendingReview: 0,
+  advisory: 0,
   failed: 0,
   overdue: 0,
   blocked: 0,
 });
 type Counts = ReturnType<typeof empty>;
+
+export const dueExit = (counts: Counts) =>
+  counts.failed ? 1 : counts.pendingReview > counts.advisory || counts.blocked ? 2 : 0;
 
 const sweep = async (
   pool: Pool,
@@ -116,7 +121,29 @@ const sweep = async (
     const scope = `discovery:${watch.id}`;
     try {
       const { prior, generation } = await latestDiscovery(pool, provider, watch);
-      const decision = eligibility(prior?.resource, now, watch.cadence, policy, short);
+      // A reviewed location that has never been admitted gets another
+      // listing opportunity without increasing the normal daily cadence.
+      const awaiting = (matched: readonly string[] | undefined) =>
+        watch.catalogue &&
+        work.some(
+          (a) =>
+            a.target.kind === 'area' &&
+            (a.status === 'activate' || a.status === 'current') &&
+            a.target.source.area.editions.some(
+              (e) =>
+                !a.resources.some((r) => r.id === e.editionId && r.accepted) &&
+                !matched?.includes(catalogueKey(e)),
+            ),
+        );
+      const prompt = awaiting(prior?.matched);
+      const admissionPolicy = { ...policy, refreshMs: policy.admissionMs ?? policy.refreshMs };
+      const decision = eligibility(
+        prior?.resource,
+        now,
+        prompt ? 'active' : watch.cadence,
+        prompt ? admissionPolicy : policy,
+        short,
+      );
       hold(watch.url, prior?.resource.retryAfter);
       const due =
         !embargoes.has(watch.url) &&
@@ -127,6 +154,16 @@ const sweep = async (
       const result = checked
         ? await discover(watch, prior, registration, attempt(), policy, short, random)
         : prior;
+      if (
+        checked &&
+        result?.resource.accepted &&
+        !result.resource.retryAt &&
+        awaiting(result.matched)
+      ) {
+        result.resource.nextDue = new Date(
+          nextCheck(result.resource.accepted.checkedAt, 'active', admissionPolicy, false),
+        ).toISOString();
+      }
       if (checked && result && mode === 'refresh') {
         await verify();
         await saveDiscovery(pool, provider, generation, result);
@@ -138,7 +175,9 @@ const sweep = async (
         matches = new Set(result.matched);
       const pending = !!(item?.pending || result?.issues.length);
       const failed = item?.status === 'failed';
+      const advisory = !!(watch.advisory && pending && !failed && !item?.pending);
       if (pending) counts.pendingReview++;
+      if (advisory) counts.advisory++;
       if (failed) counts.failed++;
       if (checked && !failed && !item?.pending && prior?.signature === result?.signature)
         counts.unchanged++;
@@ -150,6 +189,7 @@ const sweep = async (
         nextDue: embargoes.get(watch.url) ?? (checked ? item?.nextDue : decision.nextDue),
         resources: item ? details([item]) : [],
         matched: result?.matched.length ?? 0,
+        advisory,
         issues: result?.issues ?? [],
         candidate: pending ? result?.signature : null,
         changed: checked && prior?.signature !== result?.signature,

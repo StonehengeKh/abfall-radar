@@ -23,8 +23,8 @@ export const PROVIDER = 'koblenz-servicebetrieb';
 export const AREA = 'koblenz-neuendorf';
 export const OTHER_AREA = 'koblenz-karthause-1';
 export const SELECTION = { providerId: PROVIDER, serviceAreaId: AREA } as const;
-export const MONDAY: HouseholdSetup = { ...SELECTION, weekday: 1 };
-export const TUESDAY: HouseholdSetup = { ...SELECTION, weekday: 2 };
+export const MONDAY: HouseholdSetup = { ...SELECTION, profile: 'both', weekday: 1 };
+export const TUESDAY: HouseholdSetup = { ...SELECTION, profile: 'both', weekday: 2 };
 
 export const CURBSIDE = 'Heute Abend bereitstellen, damit morgen nichts vergessen wird.';
 

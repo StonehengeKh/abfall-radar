@@ -553,6 +553,28 @@ describe('service-areas request and response identity', () => {
 });
 
 describe('problem responses', () => {
+  it.each([
+    ['1', 1000],
+    ['9999999999999999999999', Number.MAX_SAFE_INTEGER],
+    ['Fri, 01 Jan 2027 17:00:01 GMT', 1000],
+    ['Fri, 01 Jan 2027 16:00:00 GMT', 0],
+    ['-1', undefined],
+    ['tomorrow', undefined],
+    ['1.5', undefined],
+  ] as const)('projects only a safe Retry-After delay from %s', async (header, expected) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T17:00:00Z'));
+    const { fetchImpl } = recordingFetch(
+      () =>
+        new Response('gateway unavailable', { status: 503, headers: { 'Retry-After': header } }),
+    );
+    const result = expectFailure(await clientWith(fetchImpl).listProviders());
+    expect(result).toEqual({
+      kind: 'invalid_response',
+      operation: 'listProviders',
+      status: 503,
+      ...(expected === undefined ? {} : { retryAfterMs: expected }),
+    });
+  });
   it('projects a validated Problem Details body onto the safe subset', async () => {
     const { fetchImpl } = recordingFetch(() => problemResponse(PROBLEM_BODY, 422));
     const failure = expectFailure(

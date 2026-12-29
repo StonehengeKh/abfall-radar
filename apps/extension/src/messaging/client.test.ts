@@ -254,7 +254,7 @@ describe('the settings commands', () => {
   } as const;
 
   const SETTINGS = {
-    version: 4,
+    version: 5,
     selection: SELECTION,
     remindersEnabled: true,
     reminderDaysBefore: 1,

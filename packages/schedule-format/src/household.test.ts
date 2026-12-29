@@ -1,6 +1,6 @@
 import type {
-  HouseholdBinSetup,
   HouseholdCollectionRules,
+  HouseholdConfiguration,
   HouseholdRuleEdition,
 } from '@abfall-radar/domain';
 import { describe, expect, it } from 'vitest';
@@ -83,9 +83,10 @@ const EDITION_2026 = edition({
 const RULES: HouseholdCollectionRules = rulesOf(EDITION_2026);
 
 /** The confirmed household: Koblenz, Neuendorf, collected on Mondays. */
-const MONDAY_HOUSEHOLD: HouseholdBinSetup = {
+const MONDAY_HOUSEHOLD: HouseholdConfiguration = {
   providerId: 'koblenz-servicebetrieb',
   serviceAreaId: 'koblenz-neuendorf',
+  profile: 'both',
   weekday: 1,
 };
 
@@ -392,7 +393,7 @@ const TRANSITION = rulesOf(TRANSITION_2026, TRANSITION_2027);
 
 const listed = (
   rules: HouseholdCollectionRules,
-  setup: HouseholdBinSetup,
+  setup: HouseholdConfiguration,
   from: string,
   to: string,
 ) =>
@@ -465,7 +466,7 @@ describe('the 2026 to 2027 transition', () => {
   });
 
   it('applies a replacement published by the incoming edition to a date the outgoing one governs', () => {
-    const friday: HouseholdBinSetup = { ...MONDAY_HOUSEHOLD, weekday: 5 };
+    const friday: HouseholdConfiguration = { ...MONDAY_HOUSEHOLD, weekday: 5 };
     const [moved] = householdCollectionsIn(TRANSITION, friday, {
       from: '2027-01-02',
       to: '2027-01-02',
@@ -620,7 +621,7 @@ describe('isolating one edition’s failure from another', () => {
       ...TRANSITION_2027,
       verification: 'changed',
     });
-    const friday: HouseholdBinSetup = { ...MONDAY_HOUSEHOLD, weekday: 5 };
+    const friday: HouseholdConfiguration = { ...MONDAY_HOUSEHOLD, weekday: 5 };
 
     /*
      * The governing edition is intact, but the row that moves this date is published by one that is
@@ -670,7 +671,7 @@ describe('isolating one edition’s failure from another', () => {
    * are authoritative for it. Agreement there is ordinary; disagreement is a contradiction between two
    * publications, and picking one of them would be inventing a collection day.
    */
-  const SATURDAY_HOUSEHOLD: HouseholdBinSetup = { ...MONDAY_HOUSEHOLD, weekday: 6 };
+  const SATURDAY_HOUSEHOLD: HouseholdConfiguration = { ...MONDAY_HOUSEHOLD, weekday: 6 };
 
   it('withholds a nominal date two authoritative tables describe differently', () => {
     const conflicting = rulesOf(
@@ -784,9 +785,10 @@ describe('what a surface has to disclose', () => {
  * name. If any municipality-specific constant had reached the engine, this fixture would need it.
  */
 describe('a second, unrelated provider', () => {
-  const OTHER_SETUP: HouseholdBinSetup = {
+  const OTHER_SETUP: HouseholdConfiguration = {
     providerId: 'fixture-authority',
     serviceAreaId: 'fixture-area',
+    profile: 'both',
     weekday: 3,
   };
 
@@ -845,7 +847,7 @@ describe('a second, unrelated provider', () => {
  * a date the operator published.
  */
 describe('a nominal date with no authoritative table', () => {
-  const FRIDAY_HOUSEHOLD: HouseholdBinSetup = { ...MONDAY_HOUSEHOLD, weekday: 5 };
+  const FRIDAY_HOUSEHOLD: HouseholdConfiguration = { ...MONDAY_HOUSEHOLD, weekday: 5 };
 
   it('produces no collection on New Year’s Day when the arriving table is absent', () => {
     const outgoingOnly = rulesOf(TRANSITION_2026);
@@ -929,7 +931,7 @@ describe('a nominal date with no authoritative table', () => {
  * disclosure, describes a schedule standing on something it is not standing on.
  */
 describe('cross-edition provenance', () => {
-  const FRIDAY_HOUSEHOLD: HouseholdBinSetup = { ...MONDAY_HOUSEHOLD, weekday: 5 };
+  const FRIDAY_HOUSEHOLD: HouseholdConfiguration = { ...MONDAY_HOUSEHOLD, weekday: 5 };
   const JANUARY_SECOND = { from: '2027-01-02', to: '2027-01-02' } as const;
 
   it('names both the governing edition and the publisher of the replacement', () => {
@@ -1124,7 +1126,7 @@ describe('the answer does not depend on the size of the question', () => {
    */
   const sameAsFiltered = (
     rules: HouseholdCollectionRules,
-    setup: HouseholdBinSetup,
+    setup: HouseholdConfiguration,
     narrow: { from: string; to: string },
     wide: { from: string; to: string },
   ) => {
@@ -1188,7 +1190,7 @@ describe('the answer does not depend on the size of the question', () => {
   it.each([1, 2, 3, 4, 5, 6, 7] as const)(
     'gives a weekday-%i household the same dates one day at a time as in one request',
     (weekday) => {
-      const setup: HouseholdBinSetup = { ...MONDAY_HOUSEHOLD, weekday };
+      const setup: HouseholdConfiguration = { ...MONDAY_HOUSEHOLD, weekday };
       const wide = { from: '2025-12-20', to: '2028-02-15' };
       const combined = householdCollectionsIn(NON_CONTIGUOUS, setup, wide).collections;
 
@@ -1209,7 +1211,7 @@ describe('the answer does not depend on the size of the question', () => {
   it.each([1, 2, 3, 4, 5, 6, 7] as const)(
     'gives a weekday-%i household the same dates across the real year boundary, split or whole',
     (weekday) => {
-      const setup: HouseholdBinSetup = { ...MONDAY_HOUSEHOLD, weekday };
+      const setup: HouseholdConfiguration = { ...MONDAY_HOUSEHOLD, weekday };
       const whole = { from: '2026-12-01', to: '2027-02-28' };
       const combined = householdCollectionsIn(TRANSITION, setup, whole).collections;
 
@@ -1618,3 +1620,17 @@ describe('a published collection beyond the end of the record', () => {
     ).toEqual(['gap']);
   });
 });
+
+it.each(['grey', 'unsure', null] as const)(
+  'the calculator itself withholds the full range for profile %s',
+  (profile) => {
+    const result = householdCollectionsIn(
+      RULES,
+      { ...MONDAY_HOUSEHOLD, profile },
+      { from: '2026-12-01', to: '2026-12-26' },
+    );
+    expect(result.collections).toEqual([]);
+    expect(result.coveredRanges).toEqual([]);
+    expect(result.verification).toBe('unverified');
+  },
+);

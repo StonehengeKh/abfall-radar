@@ -51,6 +51,9 @@ export interface WebMessages {
     | 'PROVIDER_NOT_FOUND'
     | 'SERVICE_AREA_NOT_FOUND'
     | 'COLLECTION_EVENTS_NOT_AVAILABLE'
+    | 'SERVICE_BUSY'
+    | 'STORAGE_UNAVAILABLE'
+    | 'SOURCE_NOT_VERIFIED'
     | 'UPSTREAM_SOURCE_UNAVAILABLE'
     | 'UPSTREAM_SOURCE_INVALID',
     string
@@ -87,6 +90,7 @@ export interface WebMessages {
     readonly weekdayHint: string;
     readonly confirm: string;
     readonly change: string;
+    readonly completeProfile: string;
     readonly disable: string;
     readonly loading: string;
     readonly unavailable: string;
@@ -173,13 +177,13 @@ const de: WebMessages = {
   calculatedOnlyIncomplete: {
     heading: 'Ihre Abfuhrtermine',
     body: 'Für die angezeigten Tage veröffentlicht Ihr Entsorger keine Termine im Kalender; angezeigt werden die aus seinen Regeln berechneten Termine. Für die übrigen Tage lesen Sie bitte den Hinweis unten.',
-    announcement:
-      'Abfuhrtermine geladen. Nur berechnete Termine; nicht alle Tage konnten geladen werden.',
+    announcement: 'Nur berechnete Termine. Der Kalender zeigt nicht alle angefragten Tage.',
   },
   emptyIncomplete: {
     heading: 'Keine Termine im angezeigten Zeitraum',
     body: 'Für die angezeigten Tage veröffentlicht Ihr Entsorger keine Termine. Für die übrigen Tage lesen Sie bitte den Hinweis unten.',
-    announcement: 'Keine Termine im angezeigten Zeitraum. Nicht alle Tage konnten geladen werden.',
+    announcement:
+      'Keine Termine im angezeigten Zeitraum. Der Kalender zeigt nicht alle angefragten Tage.',
   },
   states: {
     configuration_error: {
@@ -247,6 +251,9 @@ const de: WebMessages = {
     PROVIDER_NOT_FOUND: 'Dieser Entsorger ist nicht mehr verfügbar.',
     SERVICE_AREA_NOT_FOUND: 'Dieses Gebiet ist nicht mehr verfügbar.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'Für dieses Gebiet sind zurzeit keine Termine abrufbar.',
+    SERVICE_BUSY: 'Zurzeit gibt es zu viele Anfragen. Bitte versuche es gleich noch einmal.',
+    STORAGE_UNAVAILABLE: 'Die gespeicherten Termine sind vorübergehend nicht abrufbar.',
+    SOURCE_NOT_VERIFIED: 'Die Regeln für die Tonnen sind derzeit nicht bestätigt.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Die Quelle Ihres Entsorgers ist zurzeit nicht erreichbar.',
     UPSTREAM_SOURCE_INVALID: 'Die Quelle Ihres Entsorgers hat unbrauchbare Daten geliefert.',
   },
@@ -275,8 +282,10 @@ const de: WebMessages = {
     enable: 'Termine berechnen',
     weekdayLabel: 'Regulärer Abfuhrtag',
     weekdayHint: 'Den Abfuhrtag deines Haushalts nennt dir der Betrieb unter 0261 129-4545.',
-    confirm: 'Abfuhrtag bestätigen',
-    change: 'Abfuhrtag ändern',
+    confirm: 'Angaben bestätigen',
+    completeProfile:
+      'Wähle „Angaben ändern“ und bestätige deine Tonnen. Bis dahin siehst du nur offizielle Termine.',
+    change: 'Angaben ändern',
     disable: 'Nicht mehr anzeigen',
     loading: 'Regeln werden geladen…',
     unavailable: 'Die Regeln konnten nicht geladen werden. Dein Abfuhrtag bleibt gespeichert.',
@@ -339,12 +348,12 @@ const en: WebMessages = {
   calculatedOnlyIncomplete: {
     heading: 'Your collection dates',
     body: 'Your waste service publishes no calendar dates for the days shown; the dates shown are calculated from its rules. For the other days, see the notice below.',
-    announcement: 'Collection dates loaded. Only calculated dates; not every day could be loaded.',
+    announcement: 'Only calculated dates. Some requested days are not shown.',
   },
   emptyIncomplete: {
     heading: 'No collections in the period shown',
     body: 'Your waste service publishes no collections for the days shown. For the other days, see the notice below.',
-    announcement: 'No collections in the period shown. Not every day could be loaded.',
+    announcement: 'No collections in the period shown. Some requested days are not shown.',
   },
   states: {
     configuration_error: {
@@ -412,6 +421,9 @@ const en: WebMessages = {
     PROVIDER_NOT_FOUND: 'This waste service is no longer available.',
     SERVICE_AREA_NOT_FOUND: 'This district is no longer available.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'No collection dates can be retrieved for this district.',
+    SERVICE_BUSY: 'The service is busy. Please try again shortly.',
+    STORAGE_UNAVAILABLE: 'Saved schedules are temporarily unavailable.',
+    SOURCE_NOT_VERIFIED: 'The household rules are not currently verified.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Your waste service’s source cannot be reached right now.',
     UPSTREAM_SOURCE_INVALID: 'Your waste service’s source returned unusable data.',
   },
@@ -440,8 +452,10 @@ const en: WebMessages = {
     enable: 'Calculate these dates',
     weekdayLabel: 'Regular collection weekday',
     weekdayHint: 'The operator tells you your household’s collection day on 0261 129-4545.',
-    confirm: 'Confirm weekday',
-    change: 'Change weekday',
+    confirm: 'Confirm details',
+    completeProfile:
+      'Select “Edit details” to confirm your bins. Until then, only official dates are shown.',
+    change: 'Edit details',
     disable: 'Stop showing these',
     loading: 'Loading the rules…',
     unavailable: 'The rules could not be loaded. Your weekday is still saved.',
@@ -503,13 +517,12 @@ const uk: WebMessages = {
   calculatedOnlyIncomplete: {
     heading: 'Ваші дати вивезення',
     body: 'На показані дні ваша служба не публікує дат у календарі; показано дати, розраховані за її правилами. Щодо інших днів дивіться повідомлення нижче.',
-    announcement:
-      'Дати вивезення завантажено. Лише розраховані дати; не всі дні вдалося завантажити.',
+    announcement: 'Лише розраховані дати. Показано не всі дні вибраного періоду.',
   },
   emptyIncomplete: {
     heading: 'У показаному періоді вивезень немає',
     body: 'На показані дні ваша служба не публікує вивезень. Щодо інших днів дивіться повідомлення нижче.',
-    announcement: 'У показаному періоді вивезень немає. Не всі дні вдалося завантажити.',
+    announcement: 'У показаному періоді вивезень немає. Показано не всі дні вибраного періоду.',
   },
   states: {
     configuration_error: {
@@ -576,6 +589,9 @@ const uk: WebMessages = {
     PROVIDER_NOT_FOUND: 'Ця служба більше недоступна.',
     SERVICE_AREA_NOT_FOUND: 'Цей район більше недоступний.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'Для цього району дати вивезення наразі недоступні.',
+    SERVICE_BUSY: 'Сервіс перевантажений. Спробуйте ще раз за мить.',
+    STORAGE_UNAVAILABLE: 'Збережені графіки тимчасово недоступні.',
+    SOURCE_NOT_VERIFIED: 'Правила вивезення побутових відходів наразі не підтверджено.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Джерело вашої служби наразі недоступне.',
     UPSTREAM_SOURCE_INVALID: 'Джерело вашої служби повернуло непридатні дані.',
   },
@@ -603,8 +619,10 @@ const uk: WebMessages = {
     enable: 'Обчислити ці дати',
     weekdayLabel: 'Звичайний день вивезення',
     weekdayHint: 'День вивезення для вашого домогосподарства оператор повідомляє за 0261 129-4545.',
-    confirm: 'Підтвердити день',
-    change: 'Змінити день',
+    confirm: 'Підтвердити дані',
+    completeProfile:
+      'Натисніть «Змінити дані» й укажіть, які у вас контейнери. До того часу видно лише офіційні дати.',
+    change: 'Змінити дані',
     disable: 'Більше не показувати',
     loading: 'Завантаження правил…',
     unavailable: 'Не вдалося завантажити правила. Ваш день вивезення збережено.',
@@ -666,12 +684,12 @@ const ru: WebMessages = {
   calculatedOnlyIncomplete: {
     heading: 'Ваши даты вывоза',
     body: 'На показанные дни ваша служба не публикует дат в календаре; показаны даты, рассчитанные по её правилам. О других днях смотрите сообщение ниже.',
-    announcement: 'Даты вывоза загружены. Только рассчитанные даты; не все дни удалось загрузить.',
+    announcement: 'Только рассчитанные даты. Показаны не все дни выбранного периода.',
   },
   emptyIncomplete: {
     heading: 'В показанном периоде вывозов нет',
     body: 'На показанные дни ваша служба не публикует вывозов. О других днях смотрите сообщение ниже.',
-    announcement: 'В показанном периоде вывозов нет. Не все дни удалось загрузить.',
+    announcement: 'В показанном периоде вывозов нет. Показаны не все дни выбранного периода.',
   },
   states: {
     configuration_error: {
@@ -738,6 +756,9 @@ const ru: WebMessages = {
     PROVIDER_NOT_FOUND: 'Эта служба больше недоступна.',
     SERVICE_AREA_NOT_FOUND: 'Этот район больше недоступен.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'Для этого района даты вывоза сейчас недоступны.',
+    SERVICE_BUSY: 'Сервис перегружен. Повторите попытку чуть позже.',
+    STORAGE_UNAVAILABLE: 'Сохранённые расписания временно недоступны.',
+    SOURCE_NOT_VERIFIED: 'Правила вывоза бытовых отходов пока не подтверждены.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Источник вашей службы сейчас недоступен.',
     UPSTREAM_SOURCE_INVALID: 'Источник вашей службы вернул непригодные данные.',
   },
@@ -765,8 +786,10 @@ const ru: WebMessages = {
     enable: 'Рассчитать эти даты',
     weekdayLabel: 'Обычный день вывоза',
     weekdayHint: 'День вывоза для вашего домохозяйства оператор сообщает по 0261 129-4545.',
-    confirm: 'Подтвердить день',
-    change: 'Изменить день',
+    confirm: 'Подтвердить данные',
+    completeProfile:
+      'Нажмите «Изменить данные» и укажите, какие у вас контейнеры. Пока видны только официальные даты.',
+    change: 'Изменить данные',
     disable: 'Больше не показывать',
     loading: 'Загрузка правил…',
     unavailable: 'Не удалось загрузить правила. Ваш день вывоза сохранён.',

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sourceConfig } from './config';
 import { selectTargets } from './operations';
 import { connectionOptions } from './postgres';
+import { admission, batch } from './read-budget';
 import { checked, observeDownload } from './retrieval';
 import { digest } from './store';
 
@@ -21,6 +22,14 @@ describe('source mode', () => {
   });
   it('requires authenticated TLS remotely and never reports connection details on error', () => {
     const placeholder = 'postgresql://reader:placeholder@database.invalid/sources';
+    expect(
+      sourceConfig({ SOURCE_READ_DATABASE_URL: placeholder, SOURCE_READS_PER_SECOND: '5' })
+        .sourceReadsPerSecond,
+    ).toBe(5);
+    for (const limit of ['0', '101', '0.5', '-1', ' 5', 'unlimited'])
+      expect(() =>
+        sourceConfig({ SOURCE_READ_DATABASE_URL: placeholder, SOURCE_READS_PER_SECOND: limit }),
+      ).toThrow('SOURCE_READS_PER_SECOND');
     expect(sourceConfig({ SOURCE_READ_DATABASE_URL: placeholder })).toEqual({
       sourceReadUrl: placeholder,
     });
@@ -129,5 +138,45 @@ describe('conditional retrieval', () => {
       patch: true,
     });
     expect(patch.accepted).toMatchObject({ checkedAt: later, coverageAt: at, whole: false });
+  });
+});
+
+describe('database work admission', () => {
+  it('bounds bursts and refills by monotonic time', () => {
+    let t = 0;
+    const admit = admission(2, 3, () => t);
+    expect([admit(), admit(), admit(), admit()]).toEqual([true, true, true, false]);
+    t = 499;
+    expect(admit()).toBe(false);
+    t = 500;
+    expect(admit()).toBe(true);
+    t = 9000;
+    expect([admit(), admit(), admit(), admit()]).toEqual([true, true, true, false]);
+  });
+  it('coalesces queued calls but never joins a read already in flight or reuses its failure', async () => {
+    let attempts = 0;
+    let release!: (v: number) => void;
+    let started!: () => void;
+    const pending = new Promise<number>((resolve) => {
+      release = resolve;
+    });
+    const dispatched = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const read = batch(async () => {
+      if (++attempts === 1) {
+        started();
+        return pending;
+      }
+      if (attempts === 2) throw Error('offline');
+      return attempts;
+    });
+    const first = read();
+    expect(read()).toBe(first);
+    await dispatched;
+    await expect(read()).rejects.toThrow('offline');
+    expect(await read()).toBe(3);
+    release(1);
+    expect(await first).toBe(1);
   });
 });

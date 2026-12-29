@@ -13,6 +13,7 @@ export const COLLECTION_EVENTS_PATH =
 const DISCRIMINATORS: readonly DiscriminatorSpec[] = [
   { schema: 'CollectionEvent', propertyName: 'collectionMode' },
   { schema: 'CollectionEventsNotFoundProblem', propertyName: 'code' },
+  { schema: 'ScheduleUnavailableProblem', propertyName: 'code' },
   { schema: 'ServiceAreaCollectionEvents', propertyName: 'availability' },
 ];
 
@@ -201,6 +202,13 @@ export const applyProblemDetailsMediaType = (document: unknown): void => {
 
     delete content[JSON_CONTENT_TYPE];
     content[PROBLEM_CONTENT_TYPE] = jsonMedia;
+    if (status === 503)
+      response.headers = {
+        'Retry-After': {
+          description: 'Minimum retry delay in seconds for local capacity or storage errors.',
+          schema: { type: 'integer', minimum: 0 },
+        },
+      };
   }
 };
 

@@ -1,4 +1,4 @@
-import type { HouseholdBinSetup } from '@abfall-radar/domain';
+import { eligibleHousehold, type HouseholdProfile } from '@abfall-radar/domain';
 import {
   type HouseholdScheduleResult,
   householdCollectionsIn,
@@ -6,6 +6,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   browserHouseholdSetupStore,
+  HOUSEHOLD_SETUP_VERSION,
   type HouseholdSetupStore,
   type StoredWeekday,
   setupFor,
@@ -28,6 +29,11 @@ import type { HouseholdRules, ScheduleGateway } from '@/src/adapters/schedule-ga
 export type HouseholdState =
   /** Nobody has confirmed a weekday for the selected district. */
   | { readonly status: 'off' }
+  | {
+      readonly status: 'ineligible';
+      readonly weekday: StoredWeekday | null;
+      readonly profile: HouseholdProfile | null;
+    }
   | { readonly status: 'loading'; readonly weekday: StoredWeekday }
   | {
       readonly status: 'ready';
@@ -64,7 +70,8 @@ export interface UseHouseholdScheduleInput {
 export interface UseHouseholdScheduleResult {
   readonly state: HouseholdState;
   /** Confirms a weekday for the current selection and switches the bins on. */
-  readonly enable: (weekday: StoredWeekday) => void;
+  readonly enable: (weekday: StoredWeekday | null, profile: HouseholdProfile) => void;
+  readonly storageError: boolean;
   /** Switches them off and forgets the weekday. */
   readonly disable: () => void;
   readonly retry: () => void;
@@ -76,15 +83,10 @@ export const useHouseholdSchedule = ({
   gateway,
   store = browserHouseholdSetupStore,
 }: UseHouseholdScheduleInput): UseHouseholdScheduleResult => {
-  /**
-   * The weekday for *this* selection, or `null`.
-   *
-   * Read through `setupFor`, so a setup stored for another district is not applied here. Held in state
-   * as well as storage because switching it on must re-render immediately.
-   */
-  const [weekday, setWeekday] = useState<StoredWeekday | null>(
-    () => setupFor(store.read(), selection)?.weekday ?? null,
-  );
+  const [stored, setStored] = useState(() => store.read());
+  const [storageError, setStorageError] = useState(false);
+  const setup = setupFor(stored, selection);
+  const weekday = eligibleHousehold(setup, selection) ? setup.weekday : null;
   const [rules, setRules] = useState<HouseholdRules | null>(null);
   const [failed, setFailed] = useState<{ readonly retryable: boolean } | null>(null);
   /** Bumped by Retry, which is the only thing that re-reads rules that already failed. */
@@ -95,10 +97,10 @@ export const useHouseholdSchedule = ({
 
   // A changed selection re-reads the stored setup: the previous district's weekday must not carry over.
   useEffect(() => {
-    setWeekday(setupFor(storeRef.current.read(), selection)?.weekday ?? null);
+    if (!storageError) setStored(storeRef.current.read());
     setRules(null);
     setFailed(null);
-  }, [selection]);
+  }, [selection, storageError]);
 
   useEffect(() => {
     if (selection === null || weekday === null || gateway === null) {
@@ -136,21 +138,24 @@ export const useHouseholdSchedule = ({
   }, [selection, weekday, gateway, attempt]);
 
   const enable = useCallback(
-    (chosen: StoredWeekday) => {
+    (chosen: StoredWeekday | null, profile: HouseholdProfile) => {
       if (selection === null) {
         return;
       }
 
-      storeRef.current.write({ ...selection, weekday: chosen });
-      setWeekday(chosen);
+      const next = { ...selection, weekday: chosen, profile };
+      const failed = !storeRef.current.write(next);
+      setStorageError(failed);
+      // A failed save can remove eligibility for this visit but cannot grant it.
+      setStored(failed ? null : { ...next, version: HOUSEHOLD_SETUP_VERSION });
       setFailed(null);
     },
     [selection],
   );
 
   const disable = useCallback(() => {
-    storeRef.current.clear();
-    setWeekday(null);
+    setStorageError(!storeRef.current.clear());
+    setStored(null);
     setRules(null);
     setFailed(null);
   }, []);
@@ -161,9 +166,12 @@ export const useHouseholdSchedule = ({
   }, []);
 
   const state = ((): HouseholdState => {
-    if (weekday === null || selection === null) {
+    if (setup === null || selection === null) {
       return { status: 'off' };
     }
+
+    if (weekday === null)
+      return { status: 'ineligible', weekday: setup.weekday, profile: setup.profile };
 
     if (failed !== null) {
       return { status: 'unavailable', weekday, retryable: failed.retryable };
@@ -173,8 +181,6 @@ export const useHouseholdSchedule = ({
       return { status: 'loading', weekday };
     }
 
-    const setup: HouseholdBinSetup = { ...selection, weekday };
-
     return {
       status: 'ready',
       weekday,
@@ -183,5 +189,5 @@ export const useHouseholdSchedule = ({
     };
   })();
 
-  return { state, enable, disable, retry };
+  return { state, storageError, enable, disable, retry };
 };

@@ -1878,7 +1878,7 @@ describe('household bins in a reminder', () => {
   });
 
   /** Tuesday 2026-03-10 is the day after `NOW`, so Tuesday is this household's weekday. */
-  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, weekday: 2 };
+  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 2 };
 
   const settingsWith = async (
     household: HouseholdSetup | null,
@@ -2096,7 +2096,7 @@ describe('settings replaced while a reminder is in flight', () => {
     vi.restoreAllMocks();
   });
 
-  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, weekday: 2 };
+  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 2 };
 
   const RULES: HouseholdRulesSummary = {
     providerId: OFFICIAL_PROVIDER_ID,
@@ -2178,6 +2178,20 @@ describe('settings replaced while a reminder is in flight', () => {
 
     expect(outcome.outcome).toBe('persisted');
   };
+
+  it.each(['grey', 'unsure', null] as const)(
+    'withdraws a calculated alarm on profile change to %s',
+    async (profile) => {
+      const { created } = await interrupt(
+        save({
+          ...started,
+          visibleWasteTypes: [...started.visibleWasteTypes],
+          household: { ...HOUSEHOLD, profile },
+        }),
+      );
+      expect(created).not.toHaveBeenCalled();
+    },
+  );
 
   it('says nothing when the household bins are switched off mid-flight', async () => {
     const { created } = await interrupt(
@@ -2322,7 +2336,7 @@ describe('one notification per morning across settings changes', () => {
     vi.restoreAllMocks();
   });
 
-  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, weekday: 2 };
+  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 2 };
 
   const RULES: HouseholdRulesSummary = {
     providerId: OFFICIAL_PROVIDER_ID,
@@ -2488,7 +2502,7 @@ describe('household reminders across the year boundary', () => {
   });
 
   /** The Friday route: the one the operator actually moves at New Year. */
-  const FRIDAY: HouseholdSetup = { ...SELECTION, weekday: 5 };
+  const FRIDAY: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 5 };
 
   /** The options of the first notification, found by shape like the module helper above. */
   const firstOptions = (created: ReturnType<typeof watchNotifications>) =>
@@ -2539,7 +2553,7 @@ describe('household reminders across the year boundary', () => {
     revision: '2028.1',
   };
 
-  const MONDAY: HouseholdSetup = { ...SELECTION, weekday: 1 };
+  const MONDAY: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 1 };
 
   // The Monday collection exists on Saturday only by authority of the holiday table.
   it.each([
@@ -2550,7 +2564,7 @@ describe('household reminders across the year boundary', () => {
   ] as const)(
     'checks the Dec 19 reminder for weekday %i with link %s and rule %s',
     async (weekday, tableLink, parityRule, title) => {
-      await settingsFor({ ...SELECTION, weekday });
+      await settingsFor({ ...SELECTION, profile: 'both', weekday });
       const created = await remindOn(
         new Date('2026-12-18T18:00:00Z'),
         rulesOf(
@@ -2650,7 +2664,7 @@ describe('household reminders across the year boundary', () => {
   });
 
   it('withholds the straddling week when the arriving table has changed', async () => {
-    await settingsFor({ ...SELECTION, weekday: 1 });
+    await settingsFor({ ...SELECTION, profile: 'both' as const, weekday: 1 });
 
     const created = await remindOn(
       // 2026-12-27 in Berlin, so the day asked about is Monday 2026-12-28.
@@ -2666,7 +2680,7 @@ describe('household reminders across the year boundary', () => {
   });
 
   it('keeps reminding about a week the outgoing table does account for', async () => {
-    await settingsFor({ ...SELECTION, weekday: 1 });
+    await settingsFor({ ...SELECTION, profile: 'both' as const, weekday: 1 });
 
     const created = await remindOn(
       // 2026-12-13 in Berlin, so the day asked about is Monday 2026-12-14.

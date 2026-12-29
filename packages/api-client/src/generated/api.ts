@@ -197,7 +197,7 @@ export interface components {
             requestId: string;
             errors?: components["schemas"]["ValidationIssue"][];
             /** @enum {string} */
-            code: "VALIDATION_ERROR" | "REQUEST_ERROR" | "PROVIDER_NOT_FOUND" | "SERVICE_AREA_NOT_FOUND" | "COLLECTION_EVENTS_NOT_AVAILABLE" | "SCHEDULE_RANGE_NOT_COVERED" | "ROUTE_NOT_FOUND" | "INTERNAL_SERVER_ERROR" | "UPSTREAM_SOURCE_INVALID" | "UPSTREAM_SOURCE_UNAVAILABLE";
+            code: "VALIDATION_ERROR" | "REQUEST_ERROR" | "PROVIDER_NOT_FOUND" | "SERVICE_AREA_NOT_FOUND" | "COLLECTION_EVENTS_NOT_AVAILABLE" | "SCHEDULE_RANGE_NOT_COVERED" | "ROUTE_NOT_FOUND" | "INTERNAL_SERVER_ERROR" | "UPSTREAM_SOURCE_INVALID" | "UPSTREAM_SOURCE_UNAVAILABLE" | "SERVICE_BUSY" | "STORAGE_UNAVAILABLE" | "SOURCE_NOT_VERIFIED";
         };
         /**
          * @description The request did not satisfy the documented request schema. `errors` lists the rejected fields with stable paths and machine-readable codes.
@@ -375,9 +375,92 @@ export interface components {
             instance: string;
             requestId: string;
             errors?: components["schemas"]["ValidationIssue"][];
-            /** @constant */
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
             code: "UPSTREAM_SOURCE_UNAVAILABLE";
         };
+        /**
+         * @description The server cannot admit another schedule read within its capacity limits.
+         * @example {
+         *       "type": "urn:abfall-radar:problem:service-busy",
+         *       "title": "Service busy",
+         *       "status": 503,
+         *       "detail": "Schedule read capacity is temporarily exhausted. Please try again later.",
+         *       "instance": "/api/v1/providers/koblenz-servicebetrieb/service-areas/koblenz-stadtmitte/collection-events?from=2026-03-01&to=2026-03-31",
+         *       "code": "SERVICE_BUSY",
+         *       "requestId": "req-1"
+         *     }
+         */
+        ServiceBusyProblem: {
+            type: string;
+            title: string;
+            status: number;
+            detail: string;
+            instance: string;
+            requestId: string;
+            errors?: components["schemas"]["ValidationIssue"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            code: "SERVICE_BUSY";
+        };
+        /**
+         * @description The API cannot read a compatible committed schedule.
+         * @example {
+         *       "type": "urn:abfall-radar:problem:storage-unavailable",
+         *       "title": "Schedule storage unavailable",
+         *       "status": 503,
+         *       "detail": "The API cannot currently read the accepted schedule.",
+         *       "instance": "/api/v1/providers/koblenz-servicebetrieb/service-areas/koblenz-stadtmitte/collection-events?from=2026-03-01&to=2026-03-31",
+         *       "code": "STORAGE_UNAVAILABLE",
+         *       "requestId": "req-1"
+         *     }
+         */
+        StorageUnavailableProblem: {
+            type: string;
+            title: string;
+            status: number;
+            detail: string;
+            instance: string;
+            requestId: string;
+            errors?: components["schemas"]["ValidationIssue"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            code: "STORAGE_UNAVAILABLE";
+        };
+        /**
+         * @description The household verification is absent or expired.
+         * @example {
+         *       "type": "urn:abfall-radar:problem:source-not-verified",
+         *       "title": "Verification unavailable",
+         *       "status": 503,
+         *       "detail": "Current verification of the household rules is unavailable.",
+         *       "instance": "/api/v1/providers/koblenz-servicebetrieb/household-rules",
+         *       "code": "SOURCE_NOT_VERIFIED",
+         *       "requestId": "req-1"
+         *     }
+         */
+        SourceNotVerifiedProblem: {
+            type: string;
+            title: string;
+            status: number;
+            detail: string;
+            instance: string;
+            requestId: string;
+            errors?: components["schemas"]["ValidationIssue"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            code: "SOURCE_NOT_VERIFIED";
+        };
+        /** @description Schedule temporarily unavailable. The code distinguishes local capacity, storage, missing household verification and municipal retrieval failure. */
+        ScheduleUnavailableProblem: components["schemas"]["UpstreamSourceUnavailableProblem"] | components["schemas"]["ServiceBusyProblem"] | components["schemas"]["StorageUnavailableProblem"] | components["schemas"]["SourceNotVerifiedProblem"];
         /**
          * @description The kind of source a provider reads. `official_ics` is the calendar the responsible municipal operator publishes. `demo` is generated sample data and must never be presented as official municipal data.
          * @enum {string}
@@ -1649,13 +1732,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["UpstreamSourceInvalidProblem"];
                 };
             };
-            /** @description The official source could not be retrieved — the retrieval deadline elapsed, a connection error, a non-success status, a redirect leaving the approved origin, too many redirect hops, or a redirect loop — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead. */
+            /** @description Schedule temporarily unavailable. The code distinguishes local capacity, storage, missing household verification and municipal retrieval failure. */
             503: {
                 headers: {
+                    /** @description Minimum retry delay in seconds for local capacity or storage errors. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["UpstreamSourceUnavailableProblem"];
+                    "application/problem+json": components["schemas"]["ScheduleUnavailableProblem"];
                 };
             };
         };
@@ -1750,13 +1835,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["UpstreamSourceInvalidProblem"];
                 };
             };
-            /** @description The official source could not be retrieved — the retrieval deadline elapsed, a connection error, a non-success status, a redirect leaving the approved origin, too many redirect hops, or a redirect loop — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead. */
+            /** @description Schedule temporarily unavailable. The code distinguishes local capacity, storage, missing household verification and municipal retrieval failure. */
             503: {
                 headers: {
+                    /** @description Minimum retry delay in seconds for local capacity or storage errors. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["UpstreamSourceUnavailableProblem"];
+                    "application/problem+json": components["schemas"]["ScheduleUnavailableProblem"];
                 };
             };
         };

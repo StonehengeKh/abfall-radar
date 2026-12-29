@@ -1,8 +1,10 @@
 import {
   type CollectionEvent,
+  eligibleHousehold,
   type HouseholdBin,
   type HouseholdBinSetup,
   type HouseholdCollectionRules,
+  type HouseholdConfiguration,
   type HouseholdRuleEdition,
   type IsoWeekday,
   type RuleVerification,
@@ -592,7 +594,7 @@ interface Assertion {
  */
 export const householdCollectionsIn = (
   rules: HouseholdCollectionRules,
-  setup: HouseholdBinSetup,
+  setup: HouseholdConfiguration,
   range: DateRange,
 ): HouseholdScheduleResult => {
   const requested: DateRange = range;
@@ -614,7 +616,7 @@ export const householdCollectionsIn = (
     applicableEditions: [],
   });
 
-  if (rules.providerId !== setup.providerId) {
+  if (!eligibleHousehold(setup, setup) || rules.providerId !== setup.providerId) {
     // A weekday is a fact about one address under one operator. Another operator's rules cannot be
     // applied to it, however similar they look.
     return nothing(null);

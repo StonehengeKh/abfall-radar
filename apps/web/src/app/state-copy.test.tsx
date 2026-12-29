@@ -116,6 +116,7 @@ const open = async ({
       HOUSEHOLD_SETUP_STORAGE_KEY,
       JSON.stringify({
         version: HOUSEHOLD_SETUP_VERSION,
+        profile: 'both',
         providerId: PROVIDER_ID,
         serviceAreaId: AREA_ID,
         weekday,
@@ -207,6 +208,22 @@ describe('the page copy agrees with what is shown', () => {
     expect(document.body).not.toHaveTextContent(DE.emptyIncomplete.heading);
     expect(screen.getByTestId('schedule-uncovered')).toBeInTheDocument();
   });
+
+  it.each([undefined, 4])(
+    'does not announce disputed days as a load failure (weekday %s)',
+    async (weekday) => {
+      await open({
+        official: [],
+        periods: [NOVEMBER_UNREAD[0], { ...NOVEMBER_UNREAD[1], state: 'invalid' }],
+        ...(weekday === undefined ? {} : { weekday }),
+      });
+
+      expect(announced()).toContain('Der Kalender zeigt nicht alle angefragten Tage.');
+      expect(screen.getByTestId('schedule-uncovered')).toHaveTextContent(
+        'konnten nicht bestätigt werden',
+      );
+    },
+  );
 
   it('official source unavailable: the failure, and no claim about collections', async () => {
     await open({ official: [], officialFails: true, weekday: 4 });

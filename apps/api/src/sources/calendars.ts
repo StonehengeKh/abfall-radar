@@ -29,6 +29,7 @@ import { checked, observeDownload } from './retrieval';
 import {
   type Change,
   digest,
+  type HeadReader,
   lastOrderingAt,
   type Plan,
   type Resource,
@@ -102,9 +103,11 @@ export const readCalendar = async (
   source: CalendarSource,
   range: DateRange,
   clock: Clock,
+  load: HeadReader = readHead,
+  release: typeof calendarRelease = calendarRelease,
 ) => {
-  const head = await readHead(pool, calendarKey(source.area));
-  const { visible, state, resources } = calendarRelease(source, head);
+  const head = await load(pool, calendarKey(source.area));
+  const { visible, state, resources } = release(source, head);
   const result = projectCalendar(visible, state, resources, range, clock.now());
   if (!head?.version) return result;
   const checks = resources.flatMap((r) =>

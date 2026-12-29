@@ -11,8 +11,8 @@ import {
   CollectionEventsNotFoundProblemSchema,
   ProblemDetailsSchema,
   ScheduleRangeNotCoveredProblemSchema,
+  ScheduleUnavailableSchema,
   UpstreamSourceInvalidProblemSchema,
-  UpstreamSourceUnavailableProblemSchema,
   ValidationProblemSchema,
 } from '../../http/problem-details';
 import { findProviderEntry } from '../../providers/provider-catalogue';
@@ -150,7 +150,7 @@ export const collectionEventRoutes: FastifyPluginAsyncZod = async (app) => {
           422: ScheduleRangeNotCoveredProblemSchema,
           500: ProblemDetailsSchema,
           502: UpstreamSourceInvalidProblemSchema,
-          503: UpstreamSourceUnavailableProblemSchema,
+          503: ScheduleUnavailableSchema,
         },
       },
     },

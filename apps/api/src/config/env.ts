@@ -42,6 +42,7 @@ export type Env = z.infer<typeof EnvSchema>;
 
 export interface AppConfig {
   readonly sourceReadUrl?: string;
+  readonly sourceReadsPerSecond?: number;
   readonly nodeEnv: NodeEnvironment;
   readonly logLevel: LogLevel;
   readonly docsEnabled: boolean;

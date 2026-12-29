@@ -76,7 +76,10 @@
               "ROUTE_NOT_FOUND",
               "INTERNAL_SERVER_ERROR",
               "UPSTREAM_SOURCE_INVALID",
-              "UPSTREAM_SOURCE_UNAVAILABLE"
+              "UPSTREAM_SOURCE_UNAVAILABLE",
+              "SERVICE_BUSY",
+              "STORAGE_UNAVAILABLE",
+              "SOURCE_NOT_VERIFIED"
             ]
           }
         },
@@ -530,6 +533,203 @@
             "requestId": "req-1"
           }
         ]
+      },
+      "ServiceBusyProblem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidationIssue"
+            }
+          },
+          "code": {
+            "type": "string",
+            "const": "SERVICE_BUSY"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "instance",
+          "requestId",
+          "code"
+        ],
+        "additionalProperties": false,
+        "description": "The server cannot admit another schedule read within its capacity limits.",
+        "examples": [
+          {
+            "type": "urn:abfall-radar:problem:service-busy",
+            "title": "Service busy",
+            "status": 503,
+            "detail": "Schedule read capacity is temporarily exhausted. Please try again later.",
+            "instance": "/api/v1/providers/koblenz-servicebetrieb/service-areas/koblenz-stadtmitte/collection-events?from=2026-03-01&to=2026-03-31",
+            "code": "SERVICE_BUSY",
+            "requestId": "req-1"
+          }
+        ]
+      },
+      "StorageUnavailableProblem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidationIssue"
+            }
+          },
+          "code": {
+            "type": "string",
+            "const": "STORAGE_UNAVAILABLE"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "instance",
+          "requestId",
+          "code"
+        ],
+        "additionalProperties": false,
+        "description": "The API cannot read a compatible committed schedule.",
+        "examples": [
+          {
+            "type": "urn:abfall-radar:problem:storage-unavailable",
+            "title": "Schedule storage unavailable",
+            "status": 503,
+            "detail": "The API cannot currently read the accepted schedule.",
+            "instance": "/api/v1/providers/koblenz-servicebetrieb/service-areas/koblenz-stadtmitte/collection-events?from=2026-03-01&to=2026-03-31",
+            "code": "STORAGE_UNAVAILABLE",
+            "requestId": "req-1"
+          }
+        ]
+      },
+      "SourceNotVerifiedProblem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValidationIssue"
+            }
+          },
+          "code": {
+            "type": "string",
+            "const": "SOURCE_NOT_VERIFIED"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "instance",
+          "requestId",
+          "code"
+        ],
+        "additionalProperties": false,
+        "description": "The household verification is absent or expired.",
+        "examples": [
+          {
+            "type": "urn:abfall-radar:problem:source-not-verified",
+            "title": "Verification unavailable",
+            "status": 503,
+            "detail": "Current verification of the household rules is unavailable.",
+            "instance": "/api/v1/providers/koblenz-servicebetrieb/household-rules",
+            "code": "SOURCE_NOT_VERIFIED",
+            "requestId": "req-1"
+          }
+        ]
+      },
+      "ScheduleUnavailableProblem": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/UpstreamSourceUnavailableProblem"
+          },
+          {
+            "$ref": "#/components/schemas/ServiceBusyProblem"
+          },
+          {
+            "$ref": "#/components/schemas/StorageUnavailableProblem"
+          },
+          {
+            "$ref": "#/components/schemas/SourceNotVerifiedProblem"
+          }
+        ],
+        "description": "Schedule temporarily unavailable. The code distinguishes local capacity, storage, missing household verification and municipal retrieval failure.",
+        "discriminator": {
+          "propertyName": "code",
+          "mapping": {
+            "UPSTREAM_SOURCE_UNAVAILABLE": "#/components/schemas/UpstreamSourceUnavailableProblem",
+            "SERVICE_BUSY": "#/components/schemas/ServiceBusyProblem",
+            "STORAGE_UNAVAILABLE": "#/components/schemas/StorageUnavailableProblem",
+            "SOURCE_NOT_VERIFIED": "#/components/schemas/SourceNotVerifiedProblem"
+          }
+        }
       },
       "ProviderSourceKind": {
         "type": "string",
@@ -2652,11 +2852,20 @@
             }
           },
           "503": {
-            "description": "The official source could not be retrieved — the retrieval deadline elapsed, a connection error, a non-success status, a redirect leaving the approved origin, too many redirect hops, or a redirect loop — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead.",
+            "description": "Schedule temporarily unavailable. The code distinguishes local capacity, storage, missing household verification and municipal retrieval failure.",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpstreamSourceUnavailableProblem"
+                  "$ref": "#/components/schemas/ScheduleUnavailableProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Minimum retry delay in seconds for local capacity or storage errors.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -3255,11 +3464,20 @@
             }
           },
           "503": {
-            "description": "The official source could not be retrieved — the retrieval deadline elapsed, a connection error, a non-success status, a redirect leaving the approved origin, too many redirect hops, or a redirect loop — and no valid cached schedule exists. Where a valid cached schedule does exist, a stale `200` is returned instead.",
+            "description": "Schedule temporarily unavailable. The code distinguishes local capacity, storage, missing household verification and municipal retrieval failure.",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpstreamSourceUnavailableProblem"
+                  "$ref": "#/components/schemas/ScheduleUnavailableProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Minimum retry delay in seconds for local capacity or storage errors.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }

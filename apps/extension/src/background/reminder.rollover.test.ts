@@ -6,6 +6,7 @@ import { writeSettings } from '@/src/storage/settings-repository';
 import { modesFor } from '@/src/test/fixtures';
 import { createGateway } from './gateway';
 import { showReminder } from './reminder';
+import { recoveryFrom } from './reminder-recovery';
 
 /**
  * Reminders across the 2026/2027 calendar editions, through the real gateway and the real reminder.
@@ -29,7 +30,7 @@ const PROVIDER = 'koblenz-servicebetrieb';
 const AREA = 'koblenz-neuendorf';
 
 const SELECTION = { providerId: PROVIDER, serviceAreaId: AREA } as const;
-const MONDAY: HouseholdSetup = { ...SELECTION, weekday: 1 };
+const MONDAY: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 1 };
 
 type EditionYear = 2026 | 2027;
 type EditionState = 'fresh' | 'stale' | 'unavailable' | 'invalid';
@@ -124,6 +125,9 @@ const ARRIVING = {
 };
 
 interface World {
+  beforeCalendar?: () => Promise<void>;
+  rulesFailure?: () => Response | undefined;
+  retrievedAt?: string;
   /** What each published calendar does when it is read. Both healthy unless a test says otherwise. */
   editions: Record<EditionYear, EditionState>;
   /** A cancelled or changed collection, applied to what the API serves. */
@@ -183,7 +187,7 @@ const collectionEvents = (world: World, query: URLSearchParams) => {
         attribution: 'Kommunaler Servicebetrieb, Koblenz',
         timeZone: 'Europe/Berlin',
       },
-      retrievedAt: '2026-12-18T05:00:00.000Z',
+      retrievedAt: world.retrievedAt ?? '2026-12-18T05:00:00.000Z',
       validFrom: '2026-01-01',
       validTo: '2027-12-31',
       freshness: stale ? 'stale' : 'fresh',
@@ -192,7 +196,7 @@ const collectionEvents = (world: World, query: URLSearchParams) => {
       periods: periods.map(({ from: start, to: end, state }) => ({ from: start, to: end, state })),
       editions: read.map((period) => ({
         id: `calendar-${period.year}`,
-        retrievedAt: '2026-12-18T05:00:00.000Z',
+        retrievedAt: world.retrievedAt ?? '2026-12-18T05:00:00.000Z',
       })),
     },
   });
@@ -212,12 +216,15 @@ const gatewayFor = (world: World, now: () => Date) =>
         const query = new URLSearchParams(path.slice(path.indexOf('?') + 1));
 
         if (path.includes('/collection-events')) {
+          await world.beforeCalendar?.();
           world.requests.push(query);
 
           return collectionEvents(world, query);
         }
 
         if (path.includes('/household-rules')) {
+          const failure = world.rulesFailure?.();
+          if (failure) return failure;
           return json({
             data: {
               providerId: PROVIDER,
@@ -315,6 +322,51 @@ const CALCULATED = 'Berechnet aus den Regeln des Betriebs und deinem bestätigte
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('household eligibility with no popup visit', () => {
+  const legacy = {
+    ...defaultSettings,
+    version: 4,
+    selection: SELECTION,
+    household: { ...SELECTION, weekday: 1 },
+  };
+
+  it('does not tell a v4 household to put out an unconfirmed brown bin on December 19', async () => {
+    await fakeBrowser.storage.local.set({ settings: legacy });
+    expect(await remindAt('2026-12-18T16:59:58Z')).toBeUndefined();
+  });
+
+  it.each(['grey', 'unsure', null, 'invalid'] as const)(
+    'keeps a %s profile off without relying on the popup',
+    async (profile) => {
+      await fakeBrowser.storage.local.set({
+        settings: { ...legacy, version: 5, household: { ...legacy.household, profile } },
+      });
+      expect(await remindAt('2026-12-18T16:59:58Z')).toBeUndefined();
+      // The January window is a new retrieval, not the December response after expiry.
+      const current = { ...worldOf(), retrievedAt: '2027-01-01T16:30:00.000Z' };
+      expect((await remindAt('2027-01-01T17:00:00Z', current))?.title).toBe('Morgen: Gelber Sack');
+    },
+  );
+  it('cannot grant a legacy confirmation on failed writeback or next read', async () => {
+    await fakeBrowser.storage.local.set({ settings: legacy });
+    vi.spyOn(fakeBrowser.storage.local, 'set').mockRejectedValueOnce(Error('quota'));
+    expect(await remindAt('2026-12-18T16:59:58Z')).toBeUndefined();
+    expect(await remindAt('2026-12-18T16:59:58Z')).toBeUndefined();
+    expect((await fakeBrowser.storage.local.get('settings')).settings).toEqual({
+      ...legacy,
+      version: 5,
+      household: { ...legacy.household, profile: null },
+    });
+  });
+  it('keeps an independent official collection eligible during migration', async () => {
+    await fakeBrowser.storage.local.set({ settings: legacy });
+    expect(await remindAt('2027-01-01T17:00:00Z')).toMatchObject({
+      id: 'koblenz-neuendorf:2027-01-02',
+      title: 'Morgen: Gelber Sack',
+    });
+  });
 });
 
 describe('a Neuendorf Monday household across the year boundary', () => {
@@ -539,5 +591,225 @@ describe('cache and refresh across the boundary', () => {
     });
 
     expect(await remindAt('2026-12-27T17:00:00.000Z')).toBeUndefined();
+  });
+});
+
+describe('the last opportunity for the New Year reminder', () => {
+  const friday = { ...SELECTION, weekday: 5, profile: 'both' } as const;
+  const evening = '2027-01-01T16:59:58Z';
+  const combined = 'Morgen: Restabfall und Gelber Sack';
+  const official = 'Morgen: Gelber Sack';
+  const busy = (retry = '0') =>
+    new Response(
+      JSON.stringify({
+        type: 'urn:abfall-radar:problem:service-busy',
+        title: 'Service busy',
+        code: 'SERVICE_BUSY',
+        status: 503,
+        instance: '/api/v1/test',
+        requestId: 'busy-test',
+        detail: 'Please try again later.',
+      }),
+      {
+        status: 503,
+        headers: { 'content-type': 'application/problem+json', 'Retry-After': retry },
+      },
+    );
+  const healthy = () => ({ ...worldOf(), retrievedAt: '2027-01-01T16:30:00.000Z' });
+  const barrier = () => {
+    let release!: () => void;
+    const promise = new Promise<void>((done) => {
+      release = done;
+    });
+    return { release, promise };
+  };
+  it.each(['grey', 'unsure', null] as const)(
+    'includes a newly confirmed Friday during an official read from %s',
+    async (profile) => {
+      await settle({ ...friday, profile });
+      const held = barrier(),
+        started = barrier();
+      const world = healthy();
+      const run = remindAt(evening, {
+        ...world,
+        beforeCalendar: async () => {
+          started.release();
+          await held.promise;
+        },
+      });
+      await started.promise;
+      await settle(friday);
+      held.release();
+      expect((await run)?.title).toBe(combined);
+      expect(await remindAt(evening, world)).toBeUndefined();
+    },
+  );
+  it('recovers the calculated part after one transient rejection before consuming the morning', async () => {
+    await settle(friday);
+    let tries = 0;
+    const world = { ...healthy(), rulesFailure: () => (++tries === 1 ? busy() : undefined) };
+    expect((await remindAt(evening, world))?.title).toBe(combined);
+    expect(tries).toBe(2);
+    expect(await remindAt(evening, world)).toBeUndefined();
+  });
+  it.each(['grey', null] as const)(
+    'leaves only official evidence after a late change to %s',
+    async (profile) => {
+      await settle(friday);
+      const started = barrier(),
+        held = barrier();
+      const run = remindAt(evening, {
+        ...healthy(),
+        beforeCalendar: async () => {
+          started.release();
+          await held.promise;
+        },
+      });
+      await started.promise;
+      await settle({ ...friday, profile });
+      held.release();
+      expect((await run)?.title).toBe(official);
+    },
+  );
+
+  it.each([
+    'gain',
+    'disable',
+    'withdraw',
+    'switch',
+    'midnight',
+    'cancel',
+    'restart',
+    'overlap',
+  ] as const)('rechecks the complete decision during recovery (%s)', async (change) => {
+    const current = { ...friday, profile: 'grey' } as const;
+    await settle(change === 'gain' ? current : friday);
+    let at = new Date(evening),
+      attempts = 0;
+    const now = () => at;
+    const world: World = {
+      ...healthy(),
+      rulesFailure: () => (change !== 'gain' && ++attempts === 1 ? busy('1') : undefined),
+    };
+    const gateway = gatewayFor(world, now);
+    if (change === 'gain') {
+      const list = gateway.listCollectionEvents;
+      vi.spyOn(gateway, 'listCollectionEvents').mockImplementationOnce(async (input) => {
+        await list(input);
+        return {
+          ok: false,
+          failure: {
+            kind: 'invalid_response',
+            operation: 'listCollectionEvents',
+            status: 503,
+            retryAfterMs: 1000,
+          },
+        };
+      });
+    }
+    const created = vi.spyOn(fakeBrowser.notifications, 'create');
+    const waiting = barrier(),
+      resume = barrier();
+    const run = showReminder({
+      gateway,
+      now,
+      waitForRetry: (ms) => {
+        expect(ms).toBeGreaterThanOrEqual(1000);
+        expect(ms).toBeLessThanOrEqual(1150);
+        waiting.release();
+        return resume.promise;
+      },
+    });
+    await waiting.promise;
+    expect(created).not.toHaveBeenCalled();
+    let expected: string | undefined = combined;
+    switch (change) {
+      case 'gain':
+        await settle(friday);
+        await settle(current);
+        await settle(friday);
+        break;
+      case 'disable':
+        await writeSettings({
+          ...defaultSettings,
+          selection: SELECTION,
+          remindersEnabled: false,
+          household: friday,
+        });
+        expected = undefined;
+        break;
+      case 'switch':
+        await writeSettings({
+          ...defaultSettings,
+          selection: { ...SELECTION, serviceAreaId: 'koblenz-kesselheim' },
+          household: null,
+        });
+        expected = undefined;
+        break;
+      case 'withdraw':
+        await settle(current);
+        expected = official;
+        break;
+      case 'midnight':
+        at = new Date('2027-01-02T00:00:00Z');
+        expected = undefined;
+        break;
+      case 'cancel':
+        world.override = (events) => events.filter((event) => event.date !== '2027-01-02');
+        world.retrievedAt = '2027-01-01T16:59:52.000Z';
+        expected = 'Morgen: Restabfall';
+        break;
+      case 'restart': {
+        const names = await fakeBrowser.alarms.getAll();
+        const ticket = names.map((a) => recoveryFrom(a.name)).find(Boolean);
+        expect(ticket).toBeDefined();
+        at = new Date(at.getTime() + 30000);
+        await showReminder({ gateway: gatewayFor(world, now), now }, ticket);
+        expect(created).toHaveBeenCalledOnce();
+        break;
+      }
+      case 'overlap':
+        await showReminder({ gateway, now });
+        break;
+    }
+    resume.release();
+    await run;
+    if (expected) {
+      expect(created).toHaveBeenCalledExactlyOnceWith(
+        'koblenz-neuendorf:2027-01-02',
+        expect.objectContaining({ title: expected }),
+      );
+    } else expect(created).not.toHaveBeenCalled();
+    if (change === 'cancel') expect(world.requests).toHaveLength(2);
+  });
+
+  it('respects excessive server deadlines without losing independent official dates', async () => {
+    await settle(friday);
+    let count = 0;
+    expect(
+      (
+        await remindAt(evening, {
+          ...healthy(),
+          rulesFailure: () => {
+            count++;
+            return busy('999999999999999999999');
+          },
+        })
+      )?.title,
+    ).toBe(official);
+    expect(count).toBe(1);
+  });
+  it('preserves the independent official collection after exhausting one retry', async () => {
+    await settle(friday);
+    let tries = 0;
+    const world = {
+      ...healthy(),
+      rulesFailure: () => {
+        tries++;
+        return busy();
+      },
+    };
+    expect((await remindAt(evening, world))?.title).toBe(official);
+    expect(tries).toBe(2);
   });
 });

@@ -105,7 +105,11 @@ export type ScheduleView =
    * nothing readable is known — and names each period with its reason. Ranked above anything restored: a restore read
    * before the decision is exactly what kept a disputed day on screen (closure review of revision 3, finding D).
    */
-  | { readonly kind: 'withheld'; readonly periods: readonly UncoveredPeriod[] }
+  | {
+      readonly kind: 'withheld';
+      readonly storageFailure?: true;
+      readonly periods: readonly UncoveredPeriod[];
+    }
   /** Nothing trustworthy is available at all. */
   | { readonly kind: 'error'; readonly failure: GatewayFailure };
 
@@ -238,7 +242,11 @@ export const deriveScheduleView = ({
   }
 
   if (phase.kind === 'failed' && phase.failure.kind === 'withheld') {
-    return { kind: 'withheld', periods: phase.failure.periods };
+    return {
+      kind: 'withheld',
+      ...(phase.failure.storageFailure ? { storageFailure: true as const } : {}),
+      periods: phase.failure.periods,
+    };
   }
 
   if (

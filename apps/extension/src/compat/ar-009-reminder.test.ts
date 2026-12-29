@@ -87,6 +87,7 @@ const rulesOf = (...editions: readonly HouseholdRuleEdition[]): HouseholdCollect
 const householdFor = (weekday: IsoWeekday): HouseholdSetup => ({
   providerId: OFFICIAL_PROVIDER_ID,
   serviceAreaId: OFFICIAL_AREA_ID,
+  profile: 'both',
   weekday,
 });
 

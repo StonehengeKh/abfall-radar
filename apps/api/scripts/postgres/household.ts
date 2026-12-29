@@ -3,6 +3,7 @@ import { KOBLENZ_HOUSEHOLD_EDITIONS } from '@abfall-radar/data-providers/node';
 import { z } from 'zod';
 import { HouseholdRulesSchema as FrozenHousehold } from '../../src/contract/baseline/ar-009-household-rules';
 import { planHousehold, readHousehold } from '../../src/sources/household';
+import { persistentReader } from '../../src/sources/reader';
 import { publish } from '../../src/sources/store';
 import { startApi } from './api';
 import type { Cluster } from './cluster';
@@ -29,6 +30,11 @@ export const exerciseHousehold = async ({ writer, reader, readUrl }: Cluster) =>
         (e) => e.announcementsReviewedThrough === '2026-09-23' && e.verification === 'unverified',
       ),
     );
+    let stamp = Date.parse(now) + 6 * 3600000 - 1;
+    const persistent = persistentReader(reader, { now: () => new Date(stamp) });
+    assert.deepEqual(await persistent.householdRules(), rules);
+    stamp++;
+    await assert.rejects(persistent.householdRules(), { code: 'SOURCE_NOT_VERIFIED' });
     const response = await get();
     assert.equal(response.status, 200);
     const payload = await response.json();

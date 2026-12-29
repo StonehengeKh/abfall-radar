@@ -53,6 +53,17 @@ const fetchDocument = async (): Promise<OpenApiDocument> => {
 };
 
 describe('buildApp', () => {
+  it('marks intentionally local readiness separately from the durable cutover check', async () => {
+    const app = await buildTestApp();
+    try {
+      const response = await app.inject({ method: 'GET', url: '/ready' });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.json()).toEqual({ ready: true, status: 'local' });
+    } finally {
+      await app.close();
+    }
+  });
   it('does not bind a network port', async () => {
     const app = await buildApp({
       nodeEnv: 'test',
@@ -242,6 +253,9 @@ describe('generated OpenAPI contract', () => {
       'ScheduleRangeNotCoveredProblem',
       'UpstreamSourceInvalidProblem',
       'UpstreamSourceUnavailableProblem',
+      'ServiceBusyProblem',
+      'StorageUnavailableProblem',
+      'SourceNotVerifiedProblem',
       'Provider',
       'ServiceArea',
       'ServiceAreaCollectionEvents',
@@ -287,6 +301,9 @@ describe('generated OpenAPI contract', () => {
       'ScheduleRangeNotCoveredProblem',
       'UpstreamSourceInvalidProblem',
       'UpstreamSourceUnavailableProblem',
+      'ServiceBusyProblem',
+      'StorageUnavailableProblem',
+      'SourceNotVerifiedProblem',
       'ServiceAreaCollectionEventsAvailable',
       'ServiceAreaCollectionEventsUnavailable',
     ]) {

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { ServiceAreaSource } from '../../source';
 import {
   catalogueKey,
@@ -6,12 +5,7 @@ import {
   type DiscoverySource,
   type ReadDocument,
 } from '../discovery';
-import {
-  attributeOf,
-  type HtmlElement,
-  isHiddenElement,
-  parseHtmlDocument,
-} from '../html/document';
+import { attributeOf } from '../html/document';
 import {
   KOBLENZ_HOUSEHOLD_EDITIONS,
   KOBLENZ_SCHEDULE_PAGE_URL,
@@ -19,63 +13,9 @@ import {
 } from './household-rules';
 import { KOBLENZ_LANDING_PAGE_URL, koblenzServiceAreas } from './manifest';
 
-const origin = new URL(KOBLENZ_LANDING_PAGE_URL).origin;
-const digest = (s: string) => createHash('sha256').update(s).digest('hex');
-const problem = (reason: string): never => {
-  throw new DiscoveryProblem(reason);
-};
-const under = (raw: string, path: string) => {
-  let url: URL;
-  try {
-    url = new URL(raw, origin);
-  } catch {
-    return problem('malformed municipal URL');
-  }
-  if (
-    url.origin !== origin ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    !url.pathname.startsWith(path) ||
-    url.href.length > 2048
-  )
-    return problem('unexpected municipal destination');
-  return url;
-};
-const visible = (e: HtmlElement) =>
-  !isHiddenElement(e) && !['script', 'style', 'template', 'noscript'].includes(e.tagName);
-const main = (html: string) => {
-  const elements: HtmlElement[] = [];
-  const stack = [...parseHtmlDocument(html).childNodes]
-    .reverse()
-    .map((node) => ({ node, inside: false, depth: 0 }));
-  let sections = 0;
-  while (stack.length) {
-    const entry = stack.pop();
-    if (!entry || !('tagName' in entry.node) || !visible(entry.node)) continue;
-    if (entry.depth > 100 || elements.length > 30000) problem('complex publication layout');
-    const root = entry.node.tagName === 'main';
-    if (root) sections++;
-    const inside = entry.inside || root;
-    if (inside) elements.push(entry.node);
-    for (const child of entry.node.childNodes.toReversed())
-      stack.push({ node: child, inside, depth: entry.depth + 1 });
-  }
-  if (sections !== 1) problem('unknown publication layout');
-  return elements;
-};
-const textOf = (el: HtmlElement): string =>
-  el.childNodes
-    .map((n) => ('value' in n ? n.value : 'tagName' in n && visible(n) ? textOf(n) : ''))
-    .join(' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
-const signature = (html: string) => {
-  const body = main(html)[0];
-  if (!body) return problem('empty document');
-  const value = textOf(body);
-  return value ? digest(value) : problem('empty publication');
-};
+import { press } from './press';
+import { digest, main, origin, problem, signature, textOf, under } from './publication';
+
 const bounded = (s: string | null, max: number) => {
   const n = Number(s);
   return n > 0 && Number.isSafeInteger(n) && n <= max ? n : problem('invalid listing size');
@@ -125,7 +65,13 @@ export const catalogueSections = (html: string) => {
   return facts;
 };
 
-const label = (s: string) => s.toLowerCase().replaceAll('ß', 'ss').replace(/\s+/gu, '');
+const label = (s: string) =>
+  s
+    .normalize('NFC')
+    .replace(/[‐‑–]/gu, '-')
+    .toLowerCase()
+    .replaceAll('ß', 'ss')
+    .replace(/\s+/gu, '');
 const areaLabel = (name: string) =>
   label(name === 'Industriegebiet Rheinhafen' ? 'Industriegebiet' : name);
 const object = (o: unknown): o is Record<string, unknown> =>
@@ -190,6 +136,7 @@ export const calendarDiscovery = (
       matched = new Set<string>(),
       conflicts = new Set<string>(),
       seen = new Set<string>(),
+      repeated = new Set<string>(),
       ambiguous = new Set<string>();
     const evidence: string[] = [];
     if (!facts.length || facts.length > 8) problem('inconsistent annual catalogue');
@@ -234,13 +181,28 @@ export const calendarDiscovery = (
         const allowed = candidates.filter((e) => e.validFrom.slice(0, 4) === year);
         const entry = allowed.length === 1 ? allowed[0] : undefined;
         for (const e of candidates) if (e !== entry) conflicts.add(catalogueKey(e));
-        const name = /^(.+?)_(?:Entsorgungstermine digital_)?(\d{4})(?:\.ics)?$/iu.exec(
-          item.title.trim(),
-        );
+        const name =
+          /^(.+?)(?:_|\s+-\s+)(?:Entsorgungstermine digital(?:_|\s+-\s+))?(\d{4})(?:\.ics)?$/iu.exec(
+            item.title
+              .normalize('NFC')
+              .trim()
+              .replace(/[‐‑–—]/gu, '-'),
+          );
         const key = `${year}/${label(name?.[1] ?? '')}`;
         evidence.push(digest(JSON.stringify([year, path, item.title])));
         if (seen.has(path) || seen.has(key)) {
           issues.add(`duplicate download in ${year}: ${url.pathname}`);
+          // An identical row cannot authorize first admission. It also
+          // supplies no competing identity against an already pinned file.
+          if (
+            entry &&
+            name?.[2] === year &&
+            areaLabel(entry.areaName) === label(name[1] ?? '') &&
+            matched.has(catalogueKey(entry))
+          ) {
+            repeated.add(catalogueKey(entry));
+            continue;
+          }
           ambiguous.add(key);
           block(path);
           seen.add(path);
@@ -249,6 +211,12 @@ export const calendarDiscovery = (
         seen.add(path);
         seen.add(key);
         if (!entry) {
+          const district = areas.filter((a) => areaLabel(a.areaName) === label(name?.[1] ?? ''));
+          const proposed =
+            name?.[2] === year && district.length === 1 ? district[0]?.serviceAreaId : 'unresolved';
+          issues.add(
+            `candidate ${year} ${proposed} ${url.pathname} — verify identity, scope, streams and exceptions`,
+          );
           ambiguous.add(key);
           issues.add(`review new location or edition ${year}: ${url.pathname}`);
           continue;
@@ -266,66 +234,23 @@ export const calendarDiscovery = (
     for (const e of expected) {
       const path = catalogueKey(e);
       if (ambiguous.has(`${e.validFrom.slice(0, 4)}/${areaLabel(e.areaName)}`)) conflicts.add(path);
-      if (conflicts.has(path)) matched.delete(path);
+      if (conflicts.has(path) || repeated.has(path)) matched.delete(path);
       if (!matched.has(path)) issues.add(`missing or ambiguous ${e.serviceAreaId} ${e.editionId}`);
     }
     return {
       incomplete: !!incomplete,
       matched: [...matched].sort(),
       conflicts: [...conflicts].sort(),
-      issues: [...issues].sort(),
+      issues: [...issues].sort(
+        (a, b) =>
+          Number(a.startsWith('candidate ')) - Number(b.startsWith('candidate ')) ||
+          a.localeCompare(b),
+      ),
       evidence: evidence.sort(),
     };
   },
 });
 
-const pressPath = '/presse/';
-const press: DiscoverySource = {
-  id: 'press',
-  url: origin + pressPath,
-  cadence: 'daily',
-  parse(html) {
-    const entries = new Set<string>();
-    for (const el of main(html).filter((e) => e.tagName === 'article')) {
-      const links = new Set<string>();
-      for (const a of el.childNodes) {
-        if ('tagName' in a && a.tagName === 'a') links.add(attributeOf(a, 'href') ?? '');
-      }
-      const link = links.values().next().value;
-      if (!link || links.size !== 1) return problem('unknown press article layout');
-      const u = under(link, pressPath);
-      if (!/^\/presse\/\d{4}-\d{2}-\d{2}-[^/]+\/$/.test(u.pathname))
-        problem('unknown press article identity');
-      if (entries.has(u.pathname)) problem('duplicate press article');
-      entries.add(u.pathname);
-    }
-    if (entries.size === 0) problem('missing press announcements');
-    return [...entries].sort().reverse();
-  },
-  async inspect(paths, read) {
-    const review =
-      KOBLENZ_HOUSEHOLD_EDITIONS.map((e) => e.announcementsReviewedThrough).toSorted()[0] ?? '';
-    const pending = paths.filter((p) => p.slice(8, 18) > review);
-    const evidence: string[] = [],
-      issues: string[] = [];
-    let incomplete = false;
-    for (const path of pending.slice(0, 32)) {
-      const u = under(path, pressPath);
-      let hash: string;
-      try {
-        hash = signature(await read(u.href, 'text/html'));
-      } catch {
-        incomplete = true;
-        issues.push(`verify inaccessible or malformed notice ${u.pathname}`);
-        continue;
-      }
-      issues.push(`human review required ${u.pathname} (${hash.slice(0, 12)})`);
-      evidence.push(hash);
-    }
-    if (pending.length > 32) issues.push('press review backlog exceeds per-run limit');
-    return { incomplete, matched: [], issues, evidence };
-  },
-};
 const guide: DiscoverySource = {
   id: 'guides',
   url: `${origin}/abfallwirtschaft/abfallratgeber/`,

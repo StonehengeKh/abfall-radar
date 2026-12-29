@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "sources:migrate": "tsx scripts/sources.ts migrate",
+    "sources:maintain": "tsx scripts/sources.ts maintain",
     "sources:status": "tsx scripts/sources.ts status",
     "sources:check": "tsx scripts/sources.ts check",
     "sources:refresh": "tsx scripts/sources.ts refresh",

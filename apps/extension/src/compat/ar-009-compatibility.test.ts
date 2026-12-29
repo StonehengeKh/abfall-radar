@@ -123,7 +123,7 @@ const currentDates = (
   weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7,
   range: { from: string; to: string },
 ): string[] =>
-  current(rules, household(weekday), range).collections.map(
+  current(rules, { ...household(weekday), profile: 'both' }, range).collections.map(
     (collection) => `${collection.date}:${collection.type}`,
   );
 
@@ -222,7 +222,9 @@ describe('the overlapping day both published tables describe', () => {
     expect(projected.verification).toBe('unverified');
     expect(projected.coverage).toEqual({ from: '2026-01-01', to: '2026-12-26' });
     expect(legacyDates(rules, SATURDAY, DEC_26)).toEqual(['2026-12-26:bio']);
-    expect(current(rules, household(SATURDAY), DEC_26).verification).toBe('unverified');
+    expect(current(rules, { ...household(SATURDAY), profile: 'both' }, DEC_26).verification).toBe(
+      'unverified',
+    );
   });
 
   it('is withdrawn when the two tables disagree about it', () => {

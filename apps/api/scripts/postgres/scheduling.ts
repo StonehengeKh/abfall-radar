@@ -12,6 +12,7 @@ import { openPool } from '../../src/sources/postgres';
 import { Busy, runDue } from '../../src/sources/runner';
 import { readHead } from '../../src/sources/store';
 import { migrate } from '../migrate';
+import { annual } from './annual';
 import { startApi } from './api';
 import { type Cluster, withCluster } from './cluster';
 import { calendar, december, event, march, sourceFor } from './fixtures';
@@ -385,4 +386,5 @@ await withCluster(async (db) => {
   await exerciseOtherWindows(db);
   await exerciseRecovery(db);
   await rolling(db);
+  await annual(db);
 });

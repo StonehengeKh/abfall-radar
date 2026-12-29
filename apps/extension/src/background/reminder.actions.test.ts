@@ -249,6 +249,42 @@ afterEach(() => {
   fakeBrowser.reset();
 });
 
+describe('unreadable settings at alarm time', () => {
+  it.each([1, 2])(
+    'skips the alarm when settings read %i fails and leaves the next run eligible',
+    async (failedRead) => {
+      await writeSettings({
+        ...defaultSettings,
+        selection: SELECTION,
+        household: { ...SELECTION, profile: 'both', weekday: 6 },
+      });
+      const get = fakeBrowser.storage.local.get.bind(fakeBrowser.storage.local);
+      let reads = 0;
+      vi.spyOn(fakeBrowser.storage.local, 'get').mockImplementation(async (key) => {
+        if (JSON.stringify(key ?? null).includes('settings') && ++reads === failedRead)
+          throw Error('private storage detail');
+        return get(key);
+      });
+      const create = vi.spyOn(fakeBrowser.notifications, 'create');
+      const logger = { warn: vi.fn() };
+      const run = () =>
+        showReminder({
+          logger,
+          now: () => new Date('2026-04-10T16:00:00Z'),
+          gateway: gatewayWith(
+            restoredWith([], RANGE_2026),
+            householdRules(2026, '2026-01-01', '2026-12-26'),
+          ),
+        });
+      await run();
+      expect(reads).toBe(failedRead);
+      expect(create).not.toHaveBeenCalled();
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private storage detail');
+      await run();
+      expect(create).toHaveBeenCalledOnce();
+    },
+  );
+});
 describe('one category, one action', () => {
   it('official curbside alone: the curbside sentence, exactly as before', async () => {
     const shown = await remind({
@@ -270,7 +306,7 @@ describe('one category, one action', () => {
     const shown = await remind({
       at: '2026-04-10T16:00:00Z',
       restored: restoredWith([], RANGE_2026),
-      household: { ...SELECTION, weekday: 6 },
+      household: { ...SELECTION, profile: 'both' as const, weekday: 6 },
       rules: householdRules(2026, '2026-01-01', '2026-12-26'),
     });
 
@@ -352,6 +388,46 @@ describe('several categories with one shared action', () => {
 });
 
 describe('categories whose actions differ', () => {
+  it.each(['grey', 'unsure', null] as const)(
+    'keeps official actions if confirmation changes to %s during retrieval',
+    async (profile) => {
+      const household = { ...SELECTION, profile: 'both' as const, weekday: 6 as const };
+      const settings = {
+        ...defaultSettings,
+        selection: SELECTION,
+        household,
+        visibleWasteTypes: [...ALL_TYPES],
+      };
+      await writeSettings(settings);
+      const gateway = gatewayWith(
+        restoredWith(
+          [PFAFFENDORF.hazardous, PFAFFENDORF.yellowBag, PFAFFENDORF.electronics],
+          RANGE_2026,
+        ),
+        null,
+      );
+      const created = vi.spyOn(fakeBrowser.notifications, 'create');
+      const changed = vi.fn(async () => {
+        await writeSettings({ ...settings, household: { ...household, profile } });
+        return { ok: true as const, data: householdRules(2026, '2026-01-01', '2026-12-26') };
+      });
+      await showReminder({
+        gateway: { ...gateway, getHouseholdRules: changed },
+        now: () => new Date('2026-04-10T16:00:00Z'),
+      });
+      expect(changed).toHaveBeenCalledOnce();
+      expect(created).toHaveBeenCalledWith(
+        `${OFFICIAL_AREA_ID}:2026-04-11`,
+        expect.objectContaining({
+          title: 'Morgen: Gelber Sack, Schadstoffe und Elektrokleinteile',
+          message:
+            'Gelber Sack: heute Abend zur Abholung bereitstellen. ' +
+            `Schadstoffe und Elektrokleinteile: Mobile Annahmestelle Kirmesplatz (Emser Straße), geöffnet ${PFAFFENDORF_WINDOW}. Bitte selbst dorthin bringen.`,
+        }),
+      );
+    },
+  );
+
   it('curbside and drop-off on one morning: each category gets its own action, none borrows another', async () => {
     const shown = await remind({
       at: '2026-04-10T16:00:00Z',
@@ -385,7 +461,7 @@ describe('categories whose actions differ', () => {
     const shown = await remind({
       at: '2027-01-22T17:00:00Z',
       restored: restoredWith([KARTHAUSE.lateHazardous, KARTHAUSE.lateElectronics], RANGE_2027),
-      household: { ...SELECTION, weekday: 6 },
+      household: { ...SELECTION, profile: 'both' as const, weekday: 6 },
       rules: householdRules(2027, '2027-01-04', '2027-12-26'),
     });
 
@@ -405,7 +481,7 @@ describe('categories whose actions differ', () => {
     const shown = await remind({
       at: '2026-04-10T16:00:00Z',
       restored: restoredWith([PFAFFENDORF.yellowBag], RANGE_2026),
-      household: { ...SELECTION, weekday: 6 },
+      household: { ...SELECTION, profile: 'both' as const, weekday: 6 },
       rules: householdRules(2026, '2026-01-01', '2026-12-26'),
     });
 

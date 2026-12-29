@@ -532,6 +532,8 @@ const Surface = ({
             schedule={view.schedule}
           />
           <HouseholdPanel
+            key={JSON.stringify(view.schedule.selection)}
+            storageError={household.storageError}
             onDisable={household.disable}
             onEnable={household.enable}
             onRetry={household.retry}

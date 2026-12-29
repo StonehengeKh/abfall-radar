@@ -17,7 +17,7 @@ replaced once Render assigns real ones.
 | | |
 | --- | --- |
 | **Website** | Static files from `apps/web/dist`. No server. |
-| **API** | One Node process serving `/health` and `/api/v1/*`. |
+| **API** | One Node process serving `/health`, `/ready` and `/api/v1/*`. |
 | **Database** | **None in the pilot.** The blueprint selects local mode. See [source storage](source-storage.md) for the separately verified PostgreSQL path. User settings stay in the browser. |
 | **Background jobs** | None in the Render pilot. The separate [Actions refresh](source-refresh.md) is disabled by default and requires an approved shared database. |
 | **Secrets** | **None.** Every value below is public by nature. The website's API origin is inlined into a bundle anyone can read, so nothing confidential may ever be set on the static site. |
@@ -151,6 +151,71 @@ still lets a push that edits `render.yaml` redeploy the services it affects.
 `/health` reports process liveness only. It touches no provider and fetches no municipal source, so a
 probe every few seconds cannot turn into traffic against the operator. That is deliberate and the route
 says so in its own description — do not repoint the health check at `/api/v1/...`.
+
+Use `GET /ready` for manual release and incident checks. Keep Render on `/health`.
+[Render health checks](https://render.com/docs/health-checks) run every few seconds and
+persistent failures can restart instances. Probing a serverless primary on that interval
+would also defeat compute suspension. No public probe starts a refresh.
+
+| Result | Operator response |
+| --- | --- |
+| 200 `local` | Intentional local authority. This does not pass a database cutover. |
+| 200 `ready` | Current schema, reader access, healthy heads and a usable calendar sample. Still check target areas and rules. |
+| 200 `degraded` | At least one usable official projection. Investigate missing, stale or degraded scopes with `pnpm sources:status --due`. |
+| 503 `no_usable_calendar` | Inspect population, validity, release compatibility and expiry before directing traffic here. |
+| 503 `schema_or_role` | Check history, migration and reader grants with the administrator. |
+| 503 `busy` | Readiness admission exhausted. Stop frequent probes, wait for capacity and recheck. Keep platform health on `/health`. |
+| 503 `storage_unavailable` | Check access, authentication, suspension, network, TLS and connection limits. Recheck after recovery. |
+| No startup | Inspect mode and required configuration. Never substitute a different authority on failure. |
+
+### Durable release sequence
+
+These are future steps requiring explicit authorization. The blueprint still specifies local
+mode. Ensure a future reviewed blueprint sync preserves the intended mode and references
+secrets externally. Do not mix local and PostgreSQL readers behind the same origin.
+
+1. Complete independent review. Observe CI including the mandatory private PostgreSQL
+   step. Check [supported PostgreSQL majors](https://www.postgresql.org/support/versioning/)
+   and the hosted plan, verified TLS, direct sessions and connection limits. Use the
+   [roles and migration procedure](source-storage.md#configuration-and-least-privilege).
+   Keep the migrator out of both hosted runtime environments.
+2. With the new trusted binary apply `pnpm sources:migrate` separately. Use the
+   [due preview and first publication](source-refresh.md#local-verification-and-operation)
+   in supervised sessions. Resolve blocked declarations. Confirm expected areas, editions,
+   checks, household rules, outstanding notices and both sides of the year boundary.
+3. Before routing users, verify the [trusted scheduler settings](source-refresh.md#hosted-prerequisites-and-monitoring),
+   owner decisions and budget. Only with separate permission set the exact enable variable.
+   Check the first **scheduled** run on the protected default branch. Match its run ID and
+   trigger type to a started/completed pair. Confirm due checks advanced their timestamps,
+   stable publications did not change version and the next due pass succeeds without a visit.
+   A dry run or an empty run cannot prove unattended verification. On failure unset the
+   variable, let active jobs finish and inspect status before any supervised recheck.
+4. Set API-only `SOURCE_STORAGE=postgres` and `SOURCE_READ_DATABASE_URL` in the secret
+   environment and deploy the API using the settings above. Check health, readiness, CORS,
+   a current schedule, partial coverage and household data, including after a restart.
+   Deploy the static site against that exact HTTPS origin using `VITE_API_BASE_URL`.
+   Check progressive loading, localized retry and the published horizon.
+5. Build the [extension](#the-extension) against the same origin. Verify host permissions,
+   retained choices, settings, reminders and duplicate suppression on a disposable upgrade
+   profile before any authorized distribution. Keep the extension identity stable.
+   Rehearse a v4 user without opening the popup. No calculated alarm is allowed until
+   the user explicitly confirms both bins in settings and saves. Check official reminders
+   independently. On the site a v1 weekday also needs confirmation of bin availability.
+   Follow the [read traffic limits](source-storage.md#read-traffic-and-capacity) and
+   [Actions plan checks](source-refresh.md#pilot-requirements).
+6. On regression pause scheduling and inspect the last committed heads. Roll back clients
+   and then compatible API code as needed. Avoid a client that assumes bin availability
+   from the weekday alone. Disable legacy calculations or upgrade the affected client
+   before restoring reminders. Earlier builds cannot enforce the profile check. Keep the primary and schema. Older writers
+   cannot reverse a declaration. Follow [compensating publication](source-storage.md#migration-cutover-and-recovery)
+   for data changes. Monitor expiry throughout. Unsetting the switch does not undo a write.
+
+A pilot can use a separate direct PostgreSQL service. [Render Free](https://render.com/docs/free)
+can sleep after 15 idle minutes and its free database expires after 30 days. Evaluate
+[Neon limits](https://neon.com/docs/introduction/plans) including compute, storage, transfer
+and cold connections before selecting a pilot. Keep a margin for retries, readers and
+maintenance. Recheck pricing before activation. Neither free capacity nor exact job timing
+is guaranteed.
 
 ---
 
@@ -318,30 +383,29 @@ while it waits.
 “Reminders fail on a sleeping API” is too broad. `showReminder` can reach a notification three ways, and
 they do not depend on the API equally.
 
-**1. An official reminder served from the cache.** The run first restores the cached schedule. If that
-cache covers the day being reminded about, the notification is produced **without any network request
-at all** — a spun-down API changes nothing. This path is real and it is the common case for someone who
-has opened the popup recently.
+**Official schedules.** A covering positive local-mode cache can answer directly.
+A durable publication prompts revalidation even on a hit so corrections can stop
+delivery. On failure only independently usable cached evidence can contribute.
+A successful withdrawal or cancellation remains binding.
 
-**2. An official reminder that needs a refresh.** If nothing cached covers that day — never opened,
-expired, evicted, or served for an earlier window — the run fetches. Against a spun-down service that
-request hits the 8-second deadline, the run produces no notification and, correctly, does **not** record
-the morning as announced. There is no Retry, because there is no person; the next attempt is the next
-day's alarm. **That morning's reminder is missed.**
+**Household schedules.** Eligible households require current rules. A failed
+verification cannot create calculated reminders. An independently confirmed
+official collection can still be announced after recovery is exhausted.
 
-**3. A calculated household reminder.** These always need the household rules, which are fetched
-separately on every run — they are not cached. A failed or unusable rules response makes the calculated
-collections disappear from that run, independently of the official schedule. An official reminder still
-fires if its own path succeeded. So on a spun-down API, **calculated reminders are the first thing to
-go**, whether or not an official one survives.
+**Transient recovery.** The worker retries the full decision once on temporary
+API capacity or storage errors, gateway failures and transport loss on a source
+read. It keeps the 8-second request budget. A short wait respects a valid
+`Retry-After` up to two seconds with a 250 ms minimum and 0–150 ms jitter.
+Longer instructions rule out that short retry. No polling. Catalogue-only
+offline failures, rejected evidence and expiry do not trigger recovery.
+A best-effort one-shot alarm at 30 seconds covers losing the worker during its
+timer. Discard a recovery ticket older than 60 seconds. The alarm grants no
+eligibility. Recheck settings, day, withdrawal, cached authority and notification
+history on re-entry. Successful submission consumes that morning. Delivery and
+durable recording remain separate operations across a crash.
 
-**The operational conclusion.** Free spin-down compute is unsuitable when reminders have to be
-dependable: paths 2 and 3 fail closed, and nothing retries at alarm time. It is equally wrong to say
-every reminder is missed — path 1 does not touch the network — and to say paying guarantees delivery: an
-always-on API removes *this* cause, not device sleep, revoked notification permission, a browser that
-was not running, or an unreachable municipal source.
-
-This task does not redesign reminders. The operational prerequisite is an API that does not spin down.
+An always-on API is required for dependable reminders. A short retry cannot
+reliably cover a cold start, device sleep, a closed browser or revoked permission.
 
 ### What is deliberately *not* done about it
 
@@ -349,8 +413,6 @@ This task does not redesign reminders. The operational prerequisite is an API th
   way of not paying for a paid service, and it spends the free plan's monthly hours doing it.
 - **No longer timeout.** Raising the client's 8 seconds to 60 would make every genuine outage take a
   minute to report, on every surface, to make one deployment choice look better.
-- **No retries in the reminder.** Retrying a spun-down service from a background alarm is the keep-alive
-  pinger again, wearing a different hat.
 - **No cached or estimated stand-in.** Showing yesterday's answer as today's is the one thing this
   product refuses everywhere else.
 

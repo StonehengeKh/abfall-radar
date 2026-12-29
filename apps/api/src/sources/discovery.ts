@@ -98,18 +98,23 @@ export const discover = async (
       incomplete,
       issues,
       evidence,
-    } = await source.inspect(projection, async (target, media) => {
-      const u = new URL(target);
-      if (
-        u.origin !== new URL(url).origin ||
-        u.protocol !== 'https:' ||
-        u.username ||
-        u.password ||
-        u.hash
-      )
-        throw new DiscoveryProblem('invalid discovery child');
-      return read(await runtime.fetch(u), media);
-    });
+    } = await source.inspect(
+      projection,
+      async (target, media) => {
+        const u = new URL(target);
+        if (
+          u.origin !== new URL(url).origin ||
+          u.protocol !== 'https:' ||
+          u.username ||
+          u.password ||
+          u.hash
+        )
+          throw new DiscoveryProblem('invalid discovery child');
+        return read(await runtime.fetch(u), media);
+      },
+      prior?.issues,
+      prior?.projection,
+    );
     const resource = checked(
       ...base,
       incomplete

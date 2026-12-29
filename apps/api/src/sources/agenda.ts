@@ -57,6 +57,11 @@ export const projected = (target: Target, plan: Plan, now: Date) =>
     ? householdCoverage(registration.household.definition.editions)
     : periods(target.source, decodeCalendar(target.source.area, plan.state), plan.resources, now);
 
+export const activePolicy = (target: Target, policy: RefreshPolicy) =>
+  target.kind === 'household' && policy.householdRefreshMs !== undefined
+    ? { ...policy, refreshMs: policy.householdRefreshMs }
+    : policy;
+
 export const assess = async (pool: Pool, target: Target, policy: RefreshPolicy, now: Date) => {
   const key = keyFor(target);
   const head = await readHead(pool, key);
@@ -80,7 +85,7 @@ export const assess = async (pool: Pool, target: Target, policy: RefreshPolicy, 
       : ['page', ...registration.household.definition.editions.map((e) => e.editionId)];
   const deadlines = ids.map((id) => {
     const item = resources.find((r) => r.id === id);
-    return { id, ...eligibility(item, now, 'active', policy, false) };
+    return { id, ...eligibility(item, now, 'active', activePolicy(target, policy), false) };
   });
   return {
     target,
@@ -180,7 +185,7 @@ export const prepare = async (
       old,
       attempt.clock.now(),
       'active',
-      policy,
+      activePolicy(target, policy),
       false,
       random,
       attempt.deadline(r.url) ?? embargoes.get(r.url),

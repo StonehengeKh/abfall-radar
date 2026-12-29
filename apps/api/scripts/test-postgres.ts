@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { CollectionEventListResponseSchema as FrozenCalendar } from '../src/contract/baseline/ar-009/collection-events';
 import { calendarKey, planCalendar, readCalendar } from '../src/sources/calendars';
 import { inspectSource, runSource, selectTargets } from '../src/sources/operations';
-import { publish, readHead } from '../src/sources/store';
+import { headHints } from '../src/sources/read-budget';
+import { publish, readHead, readHeads } from '../src/sources/store';
 import { migrate } from './migrate';
 import { startApi } from './postgres/api';
 import { type Cluster, withCluster } from './postgres/cluster';
@@ -94,6 +95,56 @@ const initialise = async ({ reader, migration, writer, readUrl }: Cluster) => {
   }
 };
 
+// Hold a real pre-commit SQL result across publication. Requests arriving
+// after commit must not join that read, even while the old result is in
+// transit. Repeat for a warm conditional lookup and a cold population.
+const acrossPublication = async (
+  reader: Cluster['reader'],
+  commit: () => Promise<void>,
+  warm: boolean,
+) => {
+  let unlock!: () => void;
+  let signal!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    unlock = resolve;
+  });
+  const dispatched = new Promise<void>((resolve) => {
+    signal = resolve;
+  });
+  let block = false;
+  const load = headHints(reader, {
+    query: async (pool, keys) => {
+      const response = await readHeads(pool, keys);
+      if (block) {
+        signal();
+        await hold;
+      }
+      return response;
+    },
+  });
+  const read = () => load(reader, key);
+  const before = await readHead(reader, key);
+  assert(before);
+  if (warm) assert.deepEqual(await read(), before);
+  block = true;
+  const pending = read();
+  await dispatched;
+  try {
+    await commit();
+    block = false;
+    const current = read();
+    unlock();
+    const prior = await pending;
+    assert.deepEqual(prior, before);
+    const result = await current;
+    assert(result && result.generation > before.generation);
+    assert.deepEqual(result, await readHead(reader, key));
+    assert.equal(await read(), result);
+  } finally {
+    unlock();
+  }
+};
+
 const verifyReplay = async ({ writer, reader, readUrl }: Cluster) => {
   const a = await startApi(t2, { readUrl });
   try {
@@ -112,9 +163,15 @@ const verifyReplay = async ({ writer, reader, readUrl }: Cluster) => {
     const dry = await planCalendar(reader, source, runtime, only27);
     assert.equal(dry.changes.find((c) => c.action === 'corrected')?.reason, `${feb12} -> ${feb14}`);
     assert.deepEqual(await readHead(reader, key), first);
-    assert.equal(
-      (await publish(writer, await planCalendar(writer, source, runtime, only27))).version,
-      2,
+    await acrossPublication(
+      reader,
+      async () => {
+        assert.equal(
+          (await publish(writer, await planCalendar(writer, source, runtime, only27))).version,
+          2,
+        );
+      },
+      false,
     );
     const next = await readHead(reader, key);
     assert.deepEqual(next?.resources[0], first?.resources[0]);
@@ -250,7 +307,13 @@ const refreshHistory = async ({ reader, writer, readUrl }: Cluster) => {
     ]);
     const remove = await planCalendar(writer, source, fixture(time(), calendar()), replacement);
     assert.equal(remove.changes.filter((c) => c.action === 'cancelled').length, 1);
-    await publish(writer, remove);
+    await acrossPublication(
+      reader,
+      async () => {
+        await publish(writer, remove);
+      },
+      true,
+    );
     const answer = await server.events(...wide);
     assert.deepEqual(
       answer.data.map((e) => e.date),
@@ -279,4 +342,6 @@ await import('./postgres/upgrade');
 await import('./postgres/releases');
 await import('./postgres/batch');
 await import('./postgres/scheduling');
+await import('./postgres/operations');
+await import('./postgres/reminder-load');
 console.log('PASS mandatory PostgreSQL integration checks');

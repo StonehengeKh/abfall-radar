@@ -9,6 +9,11 @@ export interface RefreshPolicy {
   windows: readonly { start: string; end: string }[];
   // Allow for runner startup and a late slot before the actual six-hour expiry.
   refreshMs: number;
+  // Hard-expiry attestations have no stale fallback. Allow startup skew.
+  householdRefreshMs?: number;
+  admissionMs?: number;
+  // Bound our own delay below a trigger interval. Origin deadlines still win.
+  retryCapMs?: number;
 }
 
 const dayMs = 86400000;
@@ -126,7 +131,10 @@ export const scheduleResult = (
 ) => {
   if (item.status === 'failed' || item.status === 'review') {
     const failures = Math.min(16, (previous?.failures ?? 0) + 1);
-    const delay = Math.min(4 * 3600000, 15 * 60000 * 2 ** (failures - 1) * (1 + random() * 0.2));
+    const delay = Math.min(
+      policy.retryCapMs ?? 4 * 3600000,
+      15 * 60000 * 2 ** (failures - 1) * (1 + random() * 0.2),
+    );
     const deadline = new Date(
       Math.max(now.getTime() + Math.round(delay), retryAfter ? Date.parse(retryAfter) : 0),
     ).toISOString();

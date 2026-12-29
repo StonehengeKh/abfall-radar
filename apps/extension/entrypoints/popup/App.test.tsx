@@ -2509,6 +2509,7 @@ describe('provenance for calculated household collections', () => {
   const HOUSEHOLD = {
     providerId: OFFICIAL_PROVIDER_ID,
     serviceAreaId: OFFICIAL_AREA_ID,
+    profile: 'both' as const,
     weekday: 2 as const,
   };
 

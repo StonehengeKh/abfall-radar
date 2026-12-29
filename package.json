@@ -28,6 +28,7 @@
     "typecheck": "turbo run typecheck",
     "verify:web-build-output-task": "node scripts/verify-web-build-output-task.mjs",
     "sources:migrate": "pnpm --filter @abfall-radar/api sources:migrate",
+    "sources:maintain": "pnpm --filter @abfall-radar/api sources:maintain",
     "sources:status": "pnpm --filter @abfall-radar/api sources:status",
     "sources:check": "pnpm --filter @abfall-radar/api sources:check",
     "sources:refresh": "pnpm --filter @abfall-radar/api sources:refresh",

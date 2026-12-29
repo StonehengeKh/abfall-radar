@@ -1,4 +1,4 @@
-import type { HouseholdBinSetup } from '@abfall-radar/domain';
+import { eligibleHousehold } from '@abfall-radar/domain';
 import {
   type HouseholdScheduleResult,
   householdCollectionsIn,
@@ -24,6 +24,7 @@ import type { HouseholdSetup, ServiceAreaSelection } from '@/src/storage/setting
 export type HouseholdState =
   /** No weekday is confirmed for the selected district, so nothing is calculated. */
   | { readonly status: 'off' }
+  | { readonly status: 'ineligible'; readonly missing: boolean }
   | { readonly status: 'loading' }
   | {
       readonly status: 'ready';
@@ -75,7 +76,7 @@ export const useHousehold = ({
   const setup = setupAppliesTo(household, selection);
   const [rules, setRules] = useState<HouseholdRulesSummary | null>(null);
   const [failed, setFailed] = useState<{ readonly retryable: boolean } | null>(null);
-  const providerId = setup?.providerId ?? null;
+  const providerId = eligibleHousehold(setup, selection) ? setup.providerId : null;
 
   useEffect(() => {
     if (providerId === null) {
@@ -119,6 +120,8 @@ export const useHousehold = ({
   if (setup === null) {
     return { status: 'off' };
   }
+  if (!eligibleHousehold(setup, selection))
+    return { status: 'ineligible', missing: setup.profile === null || setup.profile === 'both' };
 
   if (failed !== null) {
     return { status: 'unavailable', retryable: failed.retryable };
@@ -128,13 +131,7 @@ export const useHousehold = ({
     return { status: 'loading' };
   }
 
-  const binSetup: HouseholdBinSetup = {
-    providerId: setup.providerId,
-    serviceAreaId: setup.serviceAreaId,
-    weekday: setup.weekday,
-  };
-
-  return { status: 'ready', rules, schedule: householdCollectionsIn(rules, binSetup, range) };
+  return { status: 'ready', rules, schedule: householdCollectionsIn(rules, setup, range) };
 };
 
 /**

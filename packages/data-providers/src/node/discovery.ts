@@ -23,9 +23,17 @@ export interface DiscoverySource {
   url: string;
   cadence: 'discovery' | 'daily';
   catalogue?: boolean;
+  // Successful checks may still require editorial decisions. Failures and
+  // parser uncertainty are never advisory.
+  advisory?: boolean;
   unconditional?: boolean;
   // The small projection is all the adapter needs from a validated 304.
   parse: (document: string) => string[];
-  inspect: (projection: readonly string[], read: ReadDocument) => Promise<DiscoveryResult>;
+  inspect: (
+    projection: readonly string[],
+    read: ReadDocument,
+    unresolved?: readonly string[],
+    previousProjection?: readonly string[],
+  ) => Promise<DiscoveryResult>;
 }
 export class DiscoveryProblem extends Error {}

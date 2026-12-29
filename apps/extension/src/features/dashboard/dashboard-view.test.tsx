@@ -679,6 +679,21 @@ describe('the live refresh phase', () => {
    * every requested day — used to arrive as `invalid_response`, and a restored entry still on screen stayed there,
    * presenting the very day the worker had just disputed. It is its own state now, ranked above the restore.
    */
+  it('explains a storage refusal without attributing it to the municipality', () => {
+    renderView(
+      cachedWith({
+        kind: 'failed',
+        failure: {
+          kind: 'withheld',
+          operation: 'listCollectionEvents',
+          storageFailure: true,
+          periods: [{ from: '2026-03-10', to: '2026-05-30', state: 'unavailable' }],
+        },
+      }),
+    );
+    expect(screen.getByTestId('withheld-notice')).toHaveTextContent('lokale Speicher');
+    expect(screen.queryByTestId('next-collection')).toBeNull();
+  });
   it('shows the withheld periods instead of a restored schedule, and never a collection on them', async () => {
     const periods = [
       { from: '2026-03-10', to: '2026-03-10', state: 'invalid' as const },
@@ -1055,11 +1070,11 @@ describe('DashboardView with days the API could not read', () => {
     ).toBeTruthy();
   });
 
-  it('treats an invalid calendar as not loaded, not as an empty one', () => {
+  it('names the unverified period when the evidence is invalid', () => {
     renderView(decemberOnly('invalid'));
 
     expect(screen.getByTestId('uncovered-notice')).toHaveTextContent(
-      /konnten gerade nicht geladen werden/,
+      /01\.01\.2027 – 31\.01\.2027 konnten nicht bestätigt werden/,
     );
   });
 
@@ -1200,7 +1215,12 @@ describe('DashboardView empty state with calculated collections', () => {
   const tuesdays = () =>
     householdCollectionsIn(
       RULES,
-      { providerId: 'koblenz-servicebetrieb', serviceAreaId: 'koblenz-stadtmitte', weekday: 2 },
+      {
+        providerId: 'koblenz-servicebetrieb',
+        serviceAreaId: 'koblenz-stadtmitte',
+        profile: 'both' as const,
+        weekday: 2,
+      },
       { from: '2026-03-01', to: '2026-03-31' },
     );
 

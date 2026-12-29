@@ -699,6 +699,13 @@ function Popup({ settingsState }: { readonly settingsState: ReturnType<typeof us
     <DashboardView
       loadMore={loadMore}
       view={view}
+      profileNotice={
+        household.status === 'ineligible'
+          ? household.missing
+            ? messages.household.completeProfile
+            : messages.household.unsupportedProfile
+          : undefined
+      }
       householdNotices={householdNotices}
       householdProvenance={householdProvenance}
       householdSources={householdSources}

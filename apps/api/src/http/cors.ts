@@ -294,6 +294,7 @@ export const registerCors = (app: FastifyInstance, allowedOrigins: readonly stri
     }
 
     reply.header('Access-Control-Allow-Origin', origin);
+    reply.header('Access-Control-Expose-Headers', 'Retry-After');
     reply.header('Access-Control-Allow-Methods', ALLOWED_METHODS);
 
     if (request.method !== 'OPTIONS') {

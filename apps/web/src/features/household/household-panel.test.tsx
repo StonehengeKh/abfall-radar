@@ -78,7 +78,12 @@ const readyWith = (
   rules,
   schedule: householdCollectionsIn(
     rules,
-    { providerId: rules.providerId, serviceAreaId: 'koblenz-neuendorf', weekday: 1 },
+    {
+      providerId: rules.providerId,
+      serviceAreaId: 'koblenz-neuendorf',
+      profile: 'both',
+      weekday: 1,
+    },
     range,
   ),
 });

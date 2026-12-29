@@ -1,6 +1,7 @@
 import { createApiClient } from '@abfall-radar/api-client';
 import { createGateway } from '@/src/background/gateway';
 import { REMINDER_ALARM, scheduleNextReminder, showReminder } from '@/src/background/reminder';
+import { recoveryFrom } from '@/src/background/reminder-recovery';
 import { API_ORIGIN } from '@/src/config/api';
 import { watchSettings } from '@/src/storage/settings-repository';
 
@@ -39,6 +40,8 @@ export default defineBackground(() => {
 
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== REMINDER_ALARM) {
+      const ticket = recoveryFrom(alarm.name);
+      if (ticket) void showReminder({ gateway }, ticket).finally(() => scheduleNextReminder());
       return;
     }
 

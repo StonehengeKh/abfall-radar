@@ -49,6 +49,12 @@ export const details = (resources: Resource[]) =>
     id: r.id,
     status: r.status,
     reason: r.reason,
+    ...(r.reason === 'revision-regressed'
+      ? {
+          recovery:
+            'Compare the accepted and replayed revisions. Request corrected upstream evidence. Do not reset the ledger.',
+        }
+      : {}),
     pending: r.pending,
     attemptedAt: r.attemptedAt,
     nextDue: r.nextDue,

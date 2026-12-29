@@ -19,6 +19,7 @@ const env = (() => {
 
 const app = await buildApp({
   ...toAppConfig(env),
+  ...('sourceReadsPerSecond' in env ? { sourceReadsPerSecond: env.sourceReadsPerSecond } : {}),
   ...(env.sourceReadUrl ? { sourceReadUrl: env.sourceReadUrl } : {}),
 });
 

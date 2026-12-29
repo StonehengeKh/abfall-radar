@@ -3,8 +3,9 @@ import { systemClock, systemFetch } from '@abfall-radar/data-providers/node';
 import { sourceFailure } from '../src/sources/failure';
 import { inspectSource, keyFor, runSource, selectTargets } from '../src/sources/operations';
 import { openPool } from '../src/sources/postgres';
-import { Busy, exclusive, runDue, type Trigger } from '../src/sources/runner';
+import { Busy, dueExit, exclusive, runDue, type Trigger } from '../src/sources/runner';
 import { checkSchema, SchemaError } from '../src/sources/store';
+import { maintain } from './maintain';
 import { migrate } from './migrate';
 
 const [command, ...args] = process.argv.slice(2);
@@ -40,14 +41,25 @@ const emit = (item: Record<string, unknown>) => {
     // to indented code blocks. Full diffs and hashes remain in the CLI log.
     const resources = Array.isArray(item.resources) ? item.resources : [];
     const flags = [
+      item.advisory ? 'owner review requested' : '',
       item.blocked ? 'blocked' : '',
       item.error ? 'error' : '',
       item.checked ? 'checked' : item.due ? 'due' : 'not due',
       item.overdue ? 'overdue at start' : '',
     ].filter(Boolean);
     summaryLine(`#### ${item.provider} / ${item.scope} · ${flags.join(' · ')}`);
-    const compact = { ...item, changes: undefined, deadlines: undefined, resources: undefined };
+    const compact = {
+      ...item,
+      changes: undefined,
+      deadlines: undefined,
+      resources: undefined,
+      issues: item.advisory ? undefined : item.issues,
+    };
     summaryLine(`    ${JSON.stringify(compact).replaceAll('<', '\\u003c').slice(0, 4800)}`);
+    if (item.advisory && Array.isArray(item.issues)) {
+      for (const issue of item.issues)
+        summaryLine(`    ${JSON.stringify(issue).replaceAll('<', '\\u003c')}`);
+    }
     for (const r of resources) {
       const row = [
         r.id,
@@ -74,6 +86,21 @@ const emit = (item: Record<string, unknown>) => {
   summaryLine(`    ${json}`);
 };
 const main = async () => {
+  if (command === 'maintain') {
+    const apply = args.at(-1) === '--apply';
+    if (apply) args.pop();
+    if (args.length && (args.length !== 2 || args[0] !== '--days' || !/^\d+$/.test(args[1] ?? '')))
+      throw Error();
+    const pool = openPool(
+      apply ? process.env.SOURCE_MIGRATION_DATABASE_URL : process.env.SOURCE_READ_DATABASE_URL,
+    );
+    try {
+      emit(await maintain(pool, Number(args[1] ?? 90), apply));
+    } finally {
+      await pool.end();
+    }
+    return;
+  }
   if (command !== 'migrate' && command !== 'check' && command !== 'refresh' && command !== 'status')
     throw Error();
   const due =
@@ -123,7 +150,7 @@ const main = async () => {
         trigger,
         emit,
       );
-      process.exitCode = summary.failed ? 1 : summary.pendingReview || summary.blocked ? 2 : 0;
+      process.exitCode = dueExit(summary);
       return;
     }
     const targets = selectTargets(command === 'status' && !args.length ? ['--all'] : args);
@@ -162,7 +189,9 @@ try {
       ? 'Source publisher already running.'
       : error instanceof SchemaError
         ? 'Source schema or database privileges incompatible. Verify migrations and role.'
-        : 'Source operation stopped. Check scope (--household, --area ID [--edition ID], --all), role, connection and migration history.';
+        : command === 'maintain'
+          ? 'Maintenance stopped. Expected [--days 30..3650] [--apply]. Check reader (preview), migration role (apply), active publishers and schema.'
+          : 'Source operation stopped. Check scope (--household, --area ID [--edition ID], --all), role, connection and migration history.';
   console.error(diagnostic);
   summaryLine(diagnostic);
   process.exitCode = 1;

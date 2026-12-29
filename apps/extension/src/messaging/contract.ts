@@ -587,6 +587,7 @@ export type CollectionEventsPayload = z.infer<typeof CollectionEventsPayloadSche
  * to carry and a fabricated one would match nothing in any server log.
  */
 export const ProblemFailureSchema = z.strictObject({
+  retryAfterMs: z.number().int().nonnegative().optional(),
   kind: z.literal('problem'),
   operation: OperationSchema,
   status: z.number().int(),
@@ -612,6 +613,7 @@ export const CancelledFailureSchema = z.strictObject({
 });
 
 export const InvalidResponseFailureSchema = z.strictObject({
+  retryAfterMs: z.number().int().nonnegative().optional(),
   kind: z.literal('invalid_response'),
   operation: OperationSchema,
   status: z.number().int(),
@@ -628,6 +630,7 @@ export const InvalidResponseFailureSchema = z.strictObject({
  */
 export const WithheldFailureSchema = z.strictObject({
   kind: z.literal('withheld'),
+  storageFailure: z.literal(true).optional(),
   operation: OperationSchema,
   periods: z.array(UncoveredPeriodSchema).min(1),
 });
@@ -689,7 +692,7 @@ export const failureSignature = (failure: GatewayFailure): string => {
     case 'invalid_response':
       return `invalid_response:${failure.operation}:${failure.status}`;
     case 'withheld':
-      return `withheld:${failure.operation}:${failure.periods
+      return `withheld:${failure.storageFailure ? 'storage:' : ''}${failure.operation}:${failure.periods
         .map((period) => `${period.from}/${period.to}/${period.state}`)
         .join(',')}`;
     case 'unsupported_message':

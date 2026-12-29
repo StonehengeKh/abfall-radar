@@ -11,5 +11,8 @@ export const sourceConfig = (env: NodeJS.ProcessEnv) => {
   if (mode !== 'postgres' || !url)
     throw Error('Select SOURCE_STORAGE=local or configure postgres with SOURCE_READ_DATABASE_URL.');
   connectionOptions(url);
-  return { sourceReadUrl: url };
+  const rate = env.SOURCE_READS_PER_SECOND;
+  if (rate === undefined) return { sourceReadUrl: url };
+  if (!/^(?:[1-9]\d?|100)$/.test(rate)) throw Error('SOURCE_READS_PER_SECOND must be 1–100.');
+  return { sourceReadUrl: url, sourceReadsPerSecond: Number(rate) };
 };

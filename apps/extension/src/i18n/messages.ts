@@ -27,6 +27,9 @@ type ProblemCode =
   | 'PROVIDER_NOT_FOUND'
   | 'SERVICE_AREA_NOT_FOUND'
   | 'COLLECTION_EVENTS_NOT_AVAILABLE'
+  | 'SERVICE_BUSY'
+  | 'STORAGE_UNAVAILABLE'
+  | 'SOURCE_NOT_VERIFIED'
   | 'UPSTREAM_SOURCE_UNAVAILABLE'
   | 'UPSTREAM_SOURCE_INVALID';
 
@@ -95,6 +98,7 @@ export interface PopupMessages {
      * readable is known. Shown instead of any stored schedule, with each period named.
      */
     readonly withheldTitle: string;
+    readonly scheduleStorageFailure: string;
     readonly withheldBody: string;
     readonly unverifiedPeriod: (period: string) => string;
     readonly supportReference: string;
@@ -262,6 +266,8 @@ const de: PopupMessages = {
       'Die offizielle Quelle veröffentlicht für den aktuellen Zeitraum keine Termine. Sobald der Betrieb den nächsten Zeitraum veröffentlicht, erscheinen die Termine hier.',
     errorTitle: 'Termine nicht verfügbar',
     withheldTitle: 'Termine zurückgehalten',
+    scheduleStorageFailure:
+      'Der lokale Speicher konnte nicht gelesen oder aktualisiert werden. Die Termine bleiben ausgeblendet.',
     withheldBody:
       'AbfallRadar konnte die Termine nicht zuverlässig bestätigen. Bitte versuche es erneut.',
     unverifiedPeriod: (period) => `Termine für ${period} konnten nicht bestätigt werden.`,
@@ -318,6 +324,9 @@ const de: PopupMessages = {
       SERVICE_AREA_NOT_FOUND: 'Dieses Sammelgebiet ist nicht mehr verfügbar. Bitte wähle es neu.',
       COLLECTION_EVENTS_NOT_AVAILABLE:
         'Für dieses Sammelgebiet veröffentlicht der Betrieb keinen offiziellen Kalender.',
+      SERVICE_BUSY: 'Zurzeit gibt es zu viele Anfragen. Bitte versuche es gleich noch einmal.',
+      STORAGE_UNAVAILABLE: 'Die gespeicherten Termine sind vorübergehend nicht abrufbar.',
+      SOURCE_NOT_VERIFIED: 'Die Regeln für die Tonnen sind derzeit nicht bestätigt.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'Die offizielle Quelle ist derzeit nicht erreichbar.',
       UPSTREAM_SOURCE_INVALID: 'Die offizielle Quelle konnte nicht ausgewertet werden.',
     },
@@ -329,8 +338,8 @@ const de: PopupMessages = {
       'Für diese beiden Tonnen veröffentlicht der Betrieb keinen digitalen Kalender. Mit deinem Abfuhrtag werden die Termine aus den veröffentlichten Regeln berechnet.',
     enable: 'Termine berechnen',
     chooseWeekday: 'Abfuhrtag wählen',
-    confirm: 'Abfuhrtag bestätigen',
-    change: 'Abfuhrtag ändern',
+    confirm: 'Angaben bestätigen',
+    change: 'Angaben ändern',
     weekdayLabel: 'Regulärer Abfuhrtag',
     weekdayHint: 'Den Abfuhrtag deines Haushalts nennt dir der Betrieb unter 0261 129-4545.',
     disable: 'Nicht mehr anzeigen',
@@ -442,6 +451,7 @@ const en: PopupMessages = {
       'The official source publishes no dates for the current period. Once the operator publishes the next period, the dates will appear here.',
     errorTitle: 'Dates not available',
     withheldTitle: 'Dates withheld',
+    scheduleStorageFailure: 'Local storage could not be read or updated. Dates are hidden for now.',
     withheldBody: 'AbfallRadar could not verify these dates. Please try again.',
     unverifiedPeriod: (period) => `Collection dates for ${period} could not be verified.`,
     supportReference: 'Support reference:',
@@ -494,6 +504,9 @@ const en: PopupMessages = {
       SERVICE_AREA_NOT_FOUND: 'This district is no longer available. Please choose it again.',
       COLLECTION_EVENTS_NOT_AVAILABLE:
         'The operator publishes no official calendar for this district.',
+      SERVICE_BUSY: 'The service is busy. Please try again shortly.',
+      STORAGE_UNAVAILABLE: 'Saved schedules are temporarily unavailable.',
+      SOURCE_NOT_VERIFIED: 'The household rules are not currently verified.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'The official source is unreachable at the moment.',
       UPSTREAM_SOURCE_INVALID: 'The official source could not be read.',
     },
@@ -505,8 +518,8 @@ const en: PopupMessages = {
       'The operator publishes no digital calendar for these two bins. With your collection weekday, the dates are calculated from the published rules.',
     enable: 'Calculate these dates',
     chooseWeekday: 'Choose a weekday',
-    confirm: 'Confirm weekday',
-    change: 'Change weekday',
+    confirm: 'Confirm details',
+    change: 'Edit details',
     weekdayLabel: 'Regular collection weekday',
     weekdayHint: 'The operator tells you your household’s collection day on 0261 129-4545.',
     disable: 'Stop showing these',
@@ -617,6 +630,8 @@ const uk: PopupMessages = {
       'Офіційне джерело не публікує дат на поточний період. Щойно оператор опублікує наступний період, дати з’являться тут.',
     errorTitle: 'Дати недоступні',
     withheldTitle: 'Дати приховано',
+    scheduleStorageFailure:
+      'Не вдалося прочитати або оновити локальні дані. Дати тимчасово приховано.',
     withheldBody: 'Не вдалося перевірити дати в AbfallRadar. Спробуйте ще раз.',
     unverifiedPeriod: (period) => `Дати вивезення за період ${period} не вдалося підтвердити.`,
     supportReference: 'Ідентифікатор для підтримки:',
@@ -668,6 +683,9 @@ const uk: PopupMessages = {
       PROVIDER_NOT_FOUND: 'Цей оператор більше недоступний. Оберіть його ще раз.',
       SERVICE_AREA_NOT_FOUND: 'Цей район більше недоступний. Оберіть його ще раз.',
       COLLECTION_EVENTS_NOT_AVAILABLE: 'Оператор не публікує офіційний календар для цього району.',
+      SERVICE_BUSY: 'Сервіс перевантажений. Спробуйте ще раз за мить.',
+      STORAGE_UNAVAILABLE: 'Збережені графіки тимчасово недоступні.',
+      SOURCE_NOT_VERIFIED: 'Правила вивезення побутових відходів наразі не підтверджено.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'Офіційне джерело зараз недоступне.',
       UPSTREAM_SOURCE_INVALID: 'Офіційне джерело не вдалося обробити.',
     },
@@ -679,8 +697,8 @@ const uk: PopupMessages = {
       'Для цих двох контейнерів оператор не публікує цифрового календаря. Знаючи ваш день вивезення, дати обчислюються за опублікованими правилами.',
     enable: 'Обчислити ці дати',
     chooseWeekday: 'Оберіть день',
-    confirm: 'Підтвердити день',
-    change: 'Змінити день',
+    confirm: 'Підтвердити дані',
+    change: 'Змінити дані',
     weekdayLabel: 'Звичайний день вивезення',
     weekdayHint: 'День вивезення для вашого домогосподарства оператор повідомляє за 0261 129-4545.',
     disable: 'Більше не показувати',
@@ -791,6 +809,8 @@ const ru: PopupMessages = {
       'Официальный источник не публикует дат на текущий период. Как только оператор опубликует следующий период, даты появятся здесь.',
     errorTitle: 'Даты недоступны',
     withheldTitle: 'Даты скрыты',
+    scheduleStorageFailure:
+      'Не удалось прочитать или обновить локальные данные. Даты временно скрыты.',
     withheldBody: 'Не удалось проверить даты в AbfallRadar. Повторите попытку.',
     unverifiedPeriod: (period) => `Даты вывоза за период ${period} не удалось подтвердить.`,
     supportReference: 'Идентификатор для поддержки:',
@@ -844,6 +864,9 @@ const ru: PopupMessages = {
       SERVICE_AREA_NOT_FOUND: 'Этот район больше недоступен. Выберите его заново.',
       COLLECTION_EVENTS_NOT_AVAILABLE:
         'Оператор не публикует официальный календарь для этого района.',
+      SERVICE_BUSY: 'Сервис перегружен. Повторите попытку чуть позже.',
+      STORAGE_UNAVAILABLE: 'Сохранённые расписания временно недоступны.',
+      SOURCE_NOT_VERIFIED: 'Правила вывоза бытовых отходов пока не подтверждены.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'Официальный источник сейчас недоступен.',
       UPSTREAM_SOURCE_INVALID: 'Официальный источник не удалось обработать.',
     },
@@ -855,8 +878,8 @@ const ru: PopupMessages = {
       'Для этих двух контейнеров оператор не публикует цифровой календарь. Зная ваш день вывоза, даты рассчитываются по опубликованным правилам.',
     enable: 'Рассчитать эти даты',
     chooseWeekday: 'Выберите день',
-    confirm: 'Подтвердить день',
-    change: 'Изменить день',
+    confirm: 'Подтвердить данные',
+    change: 'Изменить данные',
     weekdayLabel: 'Обычный день вывоза',
     weekdayHint: 'День вывоза для вашего домохозяйства оператор сообщает по 0261 129-4545.',
     disable: 'Больше не показывать',

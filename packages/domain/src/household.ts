@@ -353,3 +353,22 @@ export const HouseholdBinSetupSchema = z.strictObject({
 });
 
 export type HouseholdBinSetup = z.infer<typeof HouseholdBinSetupSchema>;
+
+/** Local answers for the two-bin calculation. Never part of municipal evidence. */
+export const HouseholdProfileSchema = z.enum(['both', 'grey', 'unsure']);
+export type HouseholdProfile = z.infer<typeof HouseholdProfileSchema>;
+export const HouseholdConfigurationSchema = HouseholdBinSetupSchema.extend({
+  profile: HouseholdProfileSchema.nullable(),
+  weekday: IsoWeekdaySchema.nullable(),
+});
+export type HouseholdConfiguration = z.infer<typeof HouseholdConfigurationSchema>;
+
+export const eligibleHousehold = (
+  setup: HouseholdConfiguration | null,
+  location: Pick<HouseholdConfiguration, 'providerId' | 'serviceAreaId'> | null,
+): setup is HouseholdBinSetup & { profile: 'both' } =>
+  setup?.profile === 'both' &&
+  location !== null &&
+  setup.providerId === location.providerId &&
+  setup.serviceAreaId === location.serviceAreaId &&
+  IsoWeekdaySchema.safeParse(setup.weekday).success;

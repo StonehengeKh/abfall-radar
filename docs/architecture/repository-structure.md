@@ -240,6 +240,10 @@ The web controller and popup hook own the selected area and the current request.
 `CalendarMore` control in `@abfall-radar/ui` requests an end date and announces progress.
 It knows no provider, URL, edition or storage key. Both surfaces request a covering
 schedule and recalculate local household dates within confirmed periods.
+The domain owns local household answers and two-bin eligibility. The shared calculator
+enforces it. The shared UI renders the unselected question. Each application owns
+location binding, storage migration and consent changes. The worker rechecks persisted
+answers at submission. User answers never enter the API or publication history.
 See [ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-3-revision-8).
 
 ## API composition
@@ -267,7 +271,16 @@ official index layouts, identity checks and constrained child locations. In the 
 `policy.ts` computes civil deadlines, `agenda.ts` projects per-scope evidence and selects
 targets, `transport.ts` bounds requests, `discovery.ts` records index observations and
 `runner.ts` coordinates a single sweep. `.github/workflows/source-refresh.yml` runs the
-existing CLI without migrating. Application reads never start a sweep. See the
+existing CLI without migrating. Application reads never start a sweep. The provider owns
+archive navigation and reviewed notice hashes in `koblenz/press.ts`. Shared municipal
+markup checks live in `koblenz/publication.ts`. The provider binds listing identities. The scheduler
+distinguishes successful advisory findings from blocked evidence and technical failures.
+`sources/readiness.ts` checks indexed PostgreSQL heads and a real calendar projection at
+`/ready`. API-only `sources/read-budget.ts` groups pending scopes before SQL dispatch,
+limits work per process and confirms version hints before reusing decoded evidence.
+The client validates retry hints. Extension `background/reminder-recovery.ts` bounds
+transient recovery and the lifetime of a fallback alarm. Submission remains in `reminder.ts`. Workers use the direct transactional path. The private maintenance CLI in `scripts/maintain.ts` is the only operational deletion
+path. It requires the migration role to apply an explicit bounded batch. See the
 [refresh runbook](../deployment/source-refresh.md).
 
 **Cross-cutting concerns are composition functions, not encapsulated plugins.** The validator and

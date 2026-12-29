@@ -3,9 +3,9 @@
 - Status: **In progress.** Phase 2 (household rule editions) was approved and committed as
   `e3c2cfd`. Phase 3 revision 8 was independently approved and committed locally as `6012556`.
   Phase 4 revision 1 was independently approved and committed locally as `2c67e4b`.
-  Phase 5 is implemented locally for independent review. Phase 6 has not started. The branch remains
+  Phase 5 was independently approved and committed locally as `a129f3a`. Phase 6 is under local review. The branch remains
   unmerged and undeployed. The extension has not been published.
-- Owner handoff (2026-12-23) — Codex implements Phase 3 revisions 7–8 and Phases 4–5.
+- Owner handoff (2026-12-24) — Codex implements Phase 3 revisions 7–8 and Phases 4–6.
   Claude Code reviews independently. Phase 4 revision 1 addresses the initial change request.
 - Branch: `feat/source-refresh-and-year-rollover`, from `main` at `20a1b89`
 - Decision: [ADR 0008](../decisions/0008-source-editions-and-refresh.md)
@@ -66,13 +66,12 @@ Reviewed as **information for the owner**, not as a review performed on the owne
 | 21.10.2026 | Schadstoffsammelstelle schließt am 29. Oktober früher | No — facility hours |
 | 08.10.2026 | Internationaler Tag der Reparatur am 17. Oktober 2026 | No |
 
-**Needs explicit human confirmation.** As of 2026-12-17 the index carries **no December item at all** and
-**no Weihnachten/Neujahr displacement notice**. In 2026 such notices preceded their holiday by one to two
-weeks (Rosenmontag 16.02 announced 09.02; Karfreitag announced 20.03; Pfingstmontag 25.05 announced
-18.05), so one for the week of 21.12.2026 would be expected by now. Its absence is **not** evidence that
-the annual table's Weihnachten I row has changed, and the row is transcribed and verified; but the owner
-should confirm against `…/presse/` before the week begins, and the December window in ADR 0008 exists
-for exactly this.
+The 24 December recheck also found four December notices. The 15 December Christmas
+notice matches the table's date shifts. At locations where the operator could not provide
+brown bins, residual bins can be affected instead. Weekday alone cannot determine this.
+The Friday-route notice dated 19 December (URL dated 18 December) agrees with the 1 to 2 January shift. The other two
+cover closures and guide distribution. All twelve still need a human decision.
+See [notice review](../deployment/source-refresh.md#notice-review).
 
 ## Scope
 
@@ -309,10 +308,10 @@ uses the actual daily dependencies and retains source revision vetoes. See
   and the [operational runbook](../deployment/source-storage.md). Pilot configuration remains
   local. The UI observations L and N remain deferred.
 
-### Phase 5 — scheduled refresh, awaiting independent review
+### Phase 5 — scheduled refresh, independently reviewed
 
 - A disabled-by-default Actions workflow invokes the due-only CLI on the trusted default
-  branch. Opportunities are four hours apart because API evidence expires at six hours.
+  branch. Phase 6 supersedes the original four-hour interval.
   Annual discovery uses Berlin calendar days, including all of December regardless of
   acceptance, and accelerates for an unknown or short continuous horizon in any area.
 - The provider reads the actual paged listings, rule and guide indexes, transition notice
@@ -329,10 +328,34 @@ uses the actual daily dependencies and retains source revision vetoes. See
   assertions, status exit 2 and preflight history checks. O5 requires the release procedure
   for material changes.
 
-### Phase 6 — not started
+### Phase 6 — implemented locally, pending independent review
 
-End-to-end deployment readiness includes hosted CI observation (O4), a separate readiness
-probe (N6), operational limits and independently authorized cutover.
+- Twelve UTC opportunities per day protect the six-hour household limit. The due-only runner
+  separates household, calendar, admission and civil-day checks. Configuration remains off.
+- Follow the press archive and bounded continuations. Keep unresolved items visible across
+  disappearance. Successful advisory checks no longer fail the job. See the [runbook](../deployment/source-refresh.md).
+- New annual bindings require evidence and reviewed serials. Same-location corrections
+  remain automatic. Synthetic 2028/29 fixtures exercise late listing and correction.
+- `/ready` checks durable serving separately from `/health`. Explicit bounded maintenance
+  protects authority, reviews, verification history at transitions and replay fences.
+- Both clients explain unverified periods. Narrow event rows give the label the full width
+  at high zoom. Calculated dates, countdowns and alarms require a local two-bin answer and
+  a confirmed weekday for the selection. Existing weekdays survive the upgrade unconfirmed
+  for bin availability. The worker enforces this even before the first popup visit.
+- The municipal navigation tile opens only the exact archive. Check the listing date and
+  slug against the unchanged human cutoff. Equivalent title separators preserve the same
+  binding tests. Keep the two-hour opportunities and cap local backoff at 90 minutes.
+- Protect database reads by batching waiting scopes before dispatch. Confirm immutable
+  heads through SQL, separate service contention from upstream failures, and verify
+  200 synchronized four-request reminder sequences against disposable PostgreSQL.
+  Recheck an eligibility gain and retry transient API failures once before committing
+  the morning. Show the confirmation prompt near the popup schedule and name the
+  actual edit action on the web. Keep press decisions stable across index navigation.
+  Advisory-only counters can age out independently of review evidence. Rehearse the
+  [pilot prerequisites](../deployment/source-refresh.md#pilot-requirements) before activation.
+- Before any activation, obtain independent review, observe hosted CI including PostgreSQL
+  (O4), resolve municipal decisions and rehearse the [release sequence](../deployment/render-runbook.md#durable-release-sequence).
+  No deployment, hosted configuration change, extension publication or scheduling activation here.
 
 ## Non-goals
 
@@ -357,7 +380,9 @@ probe (N6), operational limits and independently authorized cutover.
 - [x] Durable storage, atomic publication and revision history exercised locally through the API.
 - [x] Independent Phase 4 closure review.
 - [x] Local scheduled refresh implementation and verification — Phase 5.
-- [ ] Independent Phase 5 closure review.
+- [x] Independent Phase 5 closure review.
+- [ ] Independent Phase 6 closure review.
+- [ ] Authorized hosted verification and cutover.
 
 ### Added by the independent review of Phase 2 (2026-12-18)
 
