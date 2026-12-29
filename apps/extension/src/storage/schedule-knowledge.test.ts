@@ -555,10 +555,13 @@ describe('opaque witnesses', () => {
 });
 
 describe('bounds', () => {
-  it('never presents beyond the bound what the uncompacted reference would not, over long histories, orders and a persisted round trip', () => {
+  const batchSize = 15;
+  const firstSeeds = Array.from({ length: 120 / batchSize }, (_, i) => 1 + i * batchSize);
+
+  const checkBatch = (firstSeed: number) => {
     let compacted = 0;
 
-    for (let seed = 1; seed <= 120; seed += 1) {
+    for (let seed = firstSeed; seed < firstSeed + batchSize; seed += 1) {
       const next = random(10_000 + seed);
       // Mostly an antichain — (i, 12 − i) — so more than MAX_WITNESSES stay concurrent and compaction must run, each
       // answering the whole range and mostly agreeing with one truth, so a dissenter that is forgotten would show.
@@ -602,9 +605,14 @@ describe('bounds', () => {
       }
     }
 
-    // The property is about compaction, so it must actually have happened in many of these histories.
-    expect(compacted).toBeGreaterThan(50);
-  });
+    // Each batch must exceed its share of 50, guaranteeing >50 overall without a shared counter.
+    expect(compacted).toBeGreaterThan(50 / firstSeeds.length);
+  };
+
+  it.each(firstSeeds)(
+    'never presents beyond the bound what the uncompacted reference would not, over long histories, orders and a persisted round trip (from seed %i)',
+    checkBatch,
+  );
 
   it('keeps at most MAX_WITNESSES concurrent witnesses, forgetting without presenting', () => {
     // Ten pairwise concurrent vectors: (k, 10 - k).
