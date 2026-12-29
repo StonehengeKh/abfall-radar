@@ -3,6 +3,7 @@ import { createApiClient, type FetchLike } from './client';
 import { ApiClientConfigurationError } from './errors';
 import {
   COLLECTION_EVENTS_BODY,
+  coverageOf,
   mutableCopy,
   PROBLEM_BODY,
   PROVIDER_LIST_BODY,
@@ -267,7 +268,15 @@ describe('collection-events request and response identity', () => {
   const bodyWithMeta = (overrides: Record<string, unknown>): Record<string, unknown> => {
     const body = mutableCopy(COLLECTION_EVENTS_BODY);
 
-    body.meta = { ...mutableCopy(COLLECTION_EVENTS_BODY.meta), ...overrides };
+    const range = overrides.range;
+
+    // A changed range carries matching periods unless the test is about the periods themselves, so each
+    // test still isolates the one field it names.
+    body.meta = {
+      ...mutableCopy(COLLECTION_EVENTS_BODY.meta),
+      ...(range === undefined ? {} : { periods: [{ ...(range as object), state: 'fresh' }] }),
+      ...overrides,
+    };
 
     return body;
   };
@@ -343,7 +352,7 @@ describe('collection-events request and response identity', () => {
 
     body.meta = {
       ...mutableCopy(COLLECTION_EVENTS_BODY.meta),
-      coverage: { wasteTypes: ['bio'] },
+      coverage: coverageOf(['bio']),
     };
 
     await expectRejected(body);
@@ -354,7 +363,7 @@ describe('collection-events request and response identity', () => {
 
     body.meta = {
       ...mutableCopy(COLLECTION_EVENTS_BODY.meta),
-      coverage: { wasteTypes: ['bio'] },
+      coverage: coverageOf(['bio']),
     };
 
     const { fetchImpl } = recordingFetch(() => jsonResponse(body));
@@ -470,6 +479,7 @@ describe('collection-events request and response identity', () => {
       const meta = mutableCopy(COLLECTION_EVENTS_BODY.meta);
 
       meta.range = sameDay;
+      meta.periods = [{ ...sameDay, state: 'fresh' }];
       body.meta = meta;
       body.data = [{ ...mutableCopy(COLLECTION_EVENTS_BODY.data[0]), date: '2026-03-15' }];
 
@@ -543,6 +553,28 @@ describe('service-areas request and response identity', () => {
 });
 
 describe('problem responses', () => {
+  it.each([
+    ['1', 1000],
+    ['9999999999999999999999', Number.MAX_SAFE_INTEGER],
+    ['Fri, 01 Jan 2027 17:00:01 GMT', 1000],
+    ['Fri, 01 Jan 2027 16:00:00 GMT', 0],
+    ['-1', undefined],
+    ['tomorrow', undefined],
+    ['1.5', undefined],
+  ] as const)('projects only a safe Retry-After delay from %s', async (header, expected) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-01T17:00:00Z'));
+    const { fetchImpl } = recordingFetch(
+      () =>
+        new Response('gateway unavailable', { status: 503, headers: { 'Retry-After': header } }),
+    );
+    const result = expectFailure(await clientWith(fetchImpl).listProviders());
+    expect(result).toEqual({
+      kind: 'invalid_response',
+      operation: 'listProviders',
+      status: 503,
+      ...(expected === undefined ? {} : { retryAfterMs: expected }),
+    });
+  });
   it('projects a validated Problem Details body onto the safe subset', async () => {
     const { fetchImpl } = recordingFetch(() => problemResponse(PROBLEM_BODY, 422));
     const failure = expectFailure(
@@ -1387,6 +1419,7 @@ describe('validity-window consistency', () => {
     meta.validFrom = validFrom;
     meta.validTo = validTo;
     meta.range = range;
+    meta.periods = [{ ...range, state: 'fresh' }];
     body.meta = meta;
     // One event inside the requested range, so only the relations under test decide the outcome.
     body.data = [{ ...mutableCopy(COLLECTION_EVENTS_BODY.data[0]), date: '2026-03-14' }];
@@ -1480,5 +1513,140 @@ describe('the service-area capability window', () => {
     );
 
     expect((await clientWith(fetchImpl).listServiceAreas('koblenz-servicebetrieb')).ok).toBe(true);
+  });
+});
+
+/**
+ * The periods a response describes its days with, and what a strict request is promised.
+ *
+ * `meta.periods` is what lets a surface tell "nothing scheduled" from "nothing known". A response whose
+ * periods leave a day undescribed, describe one twice, or claim a strict range while some of it was not read
+ * would let either reading through, so each is refused here, before anything is cached.
+ */
+describe('coverage periods', () => {
+  const RANGE_ACROSS = { from: '2026-12-20', to: '2027-01-31' } as const;
+  const REQUEST = {
+    providerId: 'koblenz-servicebetrieb',
+    serviceAreaId: 'koblenz-stadtmitte',
+    range: RANGE_ACROSS,
+  } as const;
+
+  const bodyWithPeriods = (periods: unknown[]) => {
+    const body = mutableCopy(COLLECTION_EVENTS_BODY);
+
+    body.meta = {
+      ...mutableCopy(COLLECTION_EVENTS_BODY.meta),
+      validTo: '2027-12-31',
+      range: RANGE_ACROSS,
+      periods,
+    };
+    body.data = [{ ...mutableCopy(COLLECTION_EVENTS_BODY.data[0]), date: '2026-12-22' }];
+
+    return body;
+  };
+
+  const DECEMBER_READ_JANUARY_NOT = [
+    { from: '2026-12-20', to: '2026-12-31', state: 'fresh' },
+    { from: '2027-01-01', to: '2027-01-31', state: 'unavailable' },
+  ];
+
+  const ask = async (body: unknown, coverage?: 'complete' | 'partial') => {
+    const { fetchImpl, requests } = recordingFetch(() => jsonResponse(body));
+    const result = await clientWith(fetchImpl).listCollectionEvents({
+      ...REQUEST,
+      ...(coverage === undefined ? {} : { coverage }),
+    });
+
+    return { result, url: String(requests[0]?.url) };
+  };
+
+  it('sends the coverage mode only when one is asked for', async () => {
+    expect((await ask(bodyWithPeriods(DECEMBER_READ_JANUARY_NOT), 'partial')).url).toContain(
+      'coverage=partial',
+    );
+    expect((await ask(bodyWithPeriods([{ ...RANGE_ACROSS, state: 'fresh' }]))).url).not.toContain(
+      'coverage',
+    );
+  });
+
+  it('refuses a response that calls itself fresh while one of its periods is stale', async () => {
+    const body = bodyWithPeriods([
+      { from: '2026-12-20', to: '2026-12-31', state: 'stale' },
+      { from: '2027-01-01', to: '2027-01-31', state: 'fresh' },
+    ]);
+
+    const meta = body.meta as { freshness: string };
+
+    expect(meta.freshness).toBe('fresh');
+    expect(expectFailure((await ask(body)).result)).toMatchObject({ kind: 'invalid_response' });
+
+    meta.freshness = 'stale';
+
+    expect((await ask(body)).result.ok).toBe(true);
+  });
+
+  it('requires the per-calendar ordering evidence, each calendar named once', async () => {
+    const missing = bodyWithPeriods([{ ...RANGE_ACROSS, state: 'fresh' }]);
+
+    delete (missing.meta as { editions?: unknown }).editions;
+
+    expect(expectFailure((await ask(missing)).result)).toMatchObject({ kind: 'invalid_response' });
+
+    const twice = bodyWithPeriods([{ ...RANGE_ACROSS, state: 'fresh' }]);
+
+    (twice.meta as { editions: unknown }).editions = [
+      { id: 'calendar-2026', retrievedAt: '2026-12-20T09:00:00.000Z' },
+      { id: 'calendar-2026', retrievedAt: '2026-12-20T10:00:00.000Z' },
+    ];
+
+    expect(expectFailure((await ask(twice)).result)).toMatchObject({ kind: 'invalid_response' });
+  });
+
+  it('accepts an incomplete range when partial coverage was asked for', async () => {
+    expect((await ask(bodyWithPeriods(DECEMBER_READ_JANUARY_NOT), 'partial')).result.ok).toBe(true);
+  });
+
+  it.each([undefined, 'complete'] as const)(
+    'refuses an incomplete range when the request was strict (%s)',
+    async (coverage) => {
+      expect(
+        expectFailure((await ask(bodyWithPeriods(DECEMBER_READ_JANUARY_NOT), coverage)).result),
+      ).toMatchObject({
+        kind: 'invalid_response',
+      });
+    },
+  );
+
+  it.each([
+    [
+      'a gap',
+      [
+        { from: '2026-12-20', to: '2026-12-30', state: 'fresh' },
+        { from: '2027-01-01', to: '2027-01-31', state: 'fresh' },
+      ],
+    ],
+    [
+      'an overlap',
+      [
+        { from: '2026-12-20', to: '2027-01-01', state: 'fresh' },
+        { from: '2027-01-01', to: '2027-01-31', state: 'fresh' },
+      ],
+    ],
+    ['a short tail', [{ from: '2026-12-20', to: '2027-01-30', state: 'fresh' }]],
+    ['a late start', [{ from: '2026-12-21', to: '2027-01-31', state: 'fresh' }]],
+    ['no period at all', []],
+    ['an inverted period', [{ from: '2027-01-31', to: '2026-12-20', state: 'fresh' }]],
+    ['an unknown state', [{ ...RANGE_ACROSS, state: 'probably' }]],
+    ['nothing read at all', [{ ...RANGE_ACROSS, state: 'unavailable' }]],
+  ])('refuses periods with %s', async (_name, periods) => {
+    expect((await ask(bodyWithPeriods(periods), 'partial')).result.ok).toBe(false);
+  });
+
+  it('refuses a response from a server that predates periods', async () => {
+    const body = bodyWithPeriods([]);
+
+    delete (body.meta as Record<string, unknown>).periods;
+
+    expect((await ask(body, 'partial')).result.ok).toBe(false);
   });
 });

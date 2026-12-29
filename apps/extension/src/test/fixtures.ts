@@ -157,6 +157,30 @@ export const mobileDropOffEvent = (
   location: { name: 'Rizzastraße Ecke Südallee' },
 });
 
+/**
+ * The collection modes the Koblenz source declares for these waste types: hazardous waste and small electronics
+ * only at a mobile drop-off, everything else at the kerb.
+ */
+export const modesFor = (
+  coverage: readonly SchedulePayload['provenance']['coverage'][number][],
+): SchedulePayload['provenance']['collectionModes'] =>
+  coverage.map((wasteType) => ({
+    wasteType,
+    modes:
+      wasteType === 'hazardous' || wasteType === 'small_electronics'
+        ? ['mobile_drop_off']
+        : ['curbside'],
+  }));
+
+const PROVENANCE_COVERAGE: SchedulePayload['provenance']['coverage'] = [
+  'paper',
+  'yellow_bag',
+  'green_waste',
+  'christmas_tree',
+  'hazardous',
+  'small_electronics',
+];
+
 export const PROVENANCE: SchedulePayload['provenance'] = {
   providerName: 'Kommunaler Servicebetrieb',
   sourceName: 'Kommunaler Servicebetrieb',
@@ -167,14 +191,8 @@ export const PROVENANCE: SchedulePayload['provenance'] = {
   areaName: 'Stadtmitte',
   retrievedAt: '2026-03-01T08:14:02.000Z',
   freshness: 'fresh',
-  coverage: [
-    'paper',
-    'yellow_bag',
-    'green_waste',
-    'christmas_tree',
-    'hazardous',
-    'small_electronics',
-  ],
+  coverage: PROVENANCE_COVERAGE,
+  collectionModes: modesFor(PROVENANCE_COVERAGE),
   validity: { from: '2026-01-01', to: '2026-12-31' },
 };
 
@@ -184,6 +202,8 @@ export interface ScheduleFixtureOptions {
   readonly retrievedAt?: string;
   readonly freshness?: 'fresh' | 'stale';
   readonly coverage?: SchedulePayload['provenance']['coverage'];
+  /** Which calendar retrievals the schedule names. One 2026 calendar retrieved at `retrievedAt` by default. */
+  readonly evidence?: SchedulePayload['evidence'];
   /**
    * The area every default event belongs to.
    *
@@ -204,10 +224,18 @@ export const schedule = ({
     curbsideEvent('2026-03-10', 'paper', serviceAreaId),
     mobileDropOffEvent('2026-03-21', serviceAreaId),
   ],
+  evidence = [{ id: 'calendar-2026', retrievedAt }],
 }: ScheduleFixtureOptions = {}): SchedulePayload => ({
   events,
-  provenance: { ...PROVENANCE, retrievedAt, freshness, coverage: [...coverage] },
+  provenance: {
+    ...PROVENANCE,
+    retrievedAt,
+    freshness,
+    coverage: [...coverage],
+    collectionModes: modesFor(coverage),
+  },
   servedRange,
+  evidence,
 });
 
 export interface RestoredFixtureOptions extends ScheduleFixtureOptions {

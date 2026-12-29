@@ -1,12 +1,18 @@
-import { compareTimestamps, deriveSourceToday } from '@abfall-radar/schedule-format';
+import {
+  type CollectionEvent,
+  compareTimestamps,
+  eventViolation,
+  sameRecord,
+} from '@abfall-radar/domain';
+import { addCalendarDays, inGap, revisionVetoes } from '@abfall-radar/schedule-format';
 import type {
   CollectionEventListResponse,
-  CollectionEventTransport,
   InvalidResponseFailure,
   Operation,
   Provider,
   ServiceArea,
 } from '@/src/adapters/schedule-gateway';
+import type { AcceptedSchedule } from './view-state';
 
 /**
  * Web-owned invariants that the transport client deliberately does not check, because they compare
@@ -49,36 +55,13 @@ export type EventResponseCheck =
   | { readonly kind: 'metadata_mismatch' }
   | { readonly kind: 'invalid'; readonly failure: InvalidResponseFailure };
 
-const localDateOf = (instant: string, timeZone: string): string | undefined => {
-  const derived = deriveSourceToday(timeZone, new Date(instant));
-
-  return derived.ok ? derived.date : undefined;
-};
-
-const checkDropOff = (event: CollectionEventTransport, sourceTimeZone: string): boolean => {
-  if (event.collectionMode !== 'mobile_drop_off') {
-    return true;
-  }
-
-  const order = compareTimestamps(event.timing.startsAt, event.timing.endsAt);
-
-  // `endsAt` equal to `startsAt` is allowed; only a window that closes before it opens is rejected.
-  if (!order.ok || order.order === 1) {
-    return false;
-  }
-
-  if (event.timing.timeZone !== sourceTimeZone) {
-    return false;
-  }
-
-  // `event.date` is the source-local date the window starts on — never the UTC date substring.
-  return localDateOf(event.timing.startsAt, sourceTimeZone) === event.date;
-};
-
 /**
  * Runs, in order, the checks that must pass before anything from an events response is mapped,
  * ordered, rendered, or published: capability/schedule metadata consistency, then response-wide
- * identifier uniqueness, then each drop-off's window order, zone, and source-local date.
+ * identifier uniqueness, then each event against the shared serving invariants of `@abfall-radar/domain`:
+ * the trusted collection policy (hazardous waste and small electronics only at a drop-off, whatever the response
+ * declares about itself), timing that matches the mode, and for a drop-off its window order at full precision, its
+ * zone, its source-local date and its place. The API, the extension and this check apply the same definition.
  *
  * Metadata is compared first because a mismatch is the one outcome reconciliation may still answer.
  */
@@ -100,9 +83,97 @@ export const checkEventResponse = (
     return { kind: 'invalid', failure: localInvalidResponse('listCollectionEvents') };
   }
 
-  if (!response.data.every((event) => checkDropOff(event, capability.timeZone))) {
+  if (!response.data.every((event) => eventViolation(event, capability.timeZone) === undefined)) {
     return { kind: 'invalid', failure: localInvalidResponse('listCollectionEvents') };
   }
 
   return { kind: 'accepted' };
+};
+
+/** Each expansion covers every earlier page. A clock regression is a failed
+ * expansion. At a tie, disagreement on a previously displayed day withholds it
+ * and any other representation of that ID until the source advances. */
+export const checkExpansion = (
+  previous: AcceptedSchedule,
+  next: AcceptedSchedule['meta'],
+  events: readonly CollectionEvent[],
+): AcceptedSchedule['meta'] | undefined => {
+  // A covering read is a replacement, not a union of processes. A clock
+  // outside both decisions neither blocks a page nor resolves a tie.
+  const before = previous.meta.snapshot ?? previous.meta.editions;
+  const after = next.snapshot ?? next.editions;
+  const dependencies = (meta: AcceptedSchedule['meta'], date: string) =>
+    meta.basis?.find((run) => run.from <= date && date <= run.to)?.editions ??
+    meta.editions.map((e) => e.id);
+  const used = new Set(
+    [previous.meta, next].flatMap(
+      (meta) => meta.basis?.flatMap((b) => b.editions) ?? meta.editions.map((e) => e.id),
+    ),
+  );
+  const advanced = new Set<string>();
+  for (const entry of after) {
+    if (!used.has(entry.id)) continue;
+    const prior = before.find((e) => e.id === entry.id);
+    if (!prior) {
+      advanced.add(entry.id);
+      continue;
+    }
+    const order = compareTimestamps(entry.retrievedAt, prior.retrievedAt);
+    if (!order.ok || order.order < 0) return undefined;
+    if (order.order > 0) advanced.add(entry.id);
+  }
+  const changed = (date: string) => {
+    const prior = dependencies(previous.meta, date);
+    const now = dependencies(next, date);
+    return (
+      prior.every((id) => after.some((e) => e.id === id)) &&
+      [...prior, ...now].some((id) => advanced.has(id))
+    );
+  };
+  const { revisions, rejected: blocked } = revisionVetoes([
+    ...(previous.meta.revisions ?? []),
+    ...(next.revisions ?? []),
+  ]);
+  const rejected = new Set(events.filter((e) => blocked.has(e.id)).map((e) => e.date));
+  const earlier = new Map(previous.events.map((e) => [e.id, e]));
+  const later = new Map(events.map((e) => [e.id, e]));
+  for (const event of previous.events) {
+    const current = later.get(event.id);
+    if (
+      current &&
+      !sameRecord(current, event) &&
+      (!changed(event.date) || !changed(current.date))
+    ) {
+      rejected.add(event.date);
+      rejected.add(current.date);
+    } else if (!current && !changed(event.date) && !inGap(event.date, next.periods))
+      rejected.add(event.date);
+  }
+  for (const event of events) {
+    if (
+      previous.range.from <= event.date &&
+      event.date <= previous.range.to &&
+      !inGap(event.date, previous.uncovered) &&
+      !changed(event.date) &&
+      !earlier.has(event.id)
+    )
+      rejected.add(event.date);
+  }
+  // An equal version cannot turn a previous invalid day into a confirmed day.
+  for (const p of previous.uncovered)
+    if (p.state === 'invalid')
+      for (let d = p.from; d <= p.to; d = addCalendarDays(d, 1)) if (!changed(d)) rejected.add(d);
+  const periods = next.periods.flatMap((p) => {
+    const out: AcceptedSchedule['meta']['periods'] = [];
+    let from = p.from;
+    for (const date of [...rejected].sort()) {
+      if (date < from || date > p.to) continue;
+      if (date > from) out.push({ ...p, from, to: addCalendarDays(date, -1) });
+      out.push({ from: date, to: date, state: 'invalid' });
+      from = addCalendarDays(date, 1);
+    }
+    if (from <= p.to) out.push({ ...p, from });
+    return out;
+  });
+  return { ...next, periods, ...(revisions.length ? { revisions } : {}) };
 };

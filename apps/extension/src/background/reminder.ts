@@ -1,4 +1,12 @@
-import { type CollectionEvent, wasteLabels } from '@abfall-radar/domain';
+import {
+  type CollectionEvent,
+  collapseIdentities,
+  eligibleHousehold,
+  eventViolation,
+  HouseholdBinSchema,
+  isPermittedCollectionMode,
+  wasteLabels,
+} from '@abfall-radar/domain';
 import {
   compareEvents,
   formatCollectionWindow,
@@ -7,7 +15,14 @@ import {
 } from '@abfall-radar/schedule-format';
 import { tryToDomainCollectionEvents } from '@/src/adapters/collection-event';
 import type { Gateway } from '@/src/background/gateway';
-import type { CollectionEventPayload, ScheduleProvenance } from '@/src/messaging/contract';
+import { consoleGatewayLogger, type GatewayLogger } from '@/src/background/logger';
+import {
+  type CollectionEventPayload,
+  declaresCollectionMode,
+  type GatewayFailure,
+  type ScheduleProvenance,
+} from '@/src/messaging/contract';
+import type { SourceCalendar } from '@/src/schedule/capability';
 import { isAvailable, type SourceWindow, toSourceCalendar } from '@/src/schedule/capability';
 import {
   addCalendarDays,
@@ -15,9 +30,25 @@ import {
   deriveTargetRange,
   isWithinRange,
 } from '@/src/schedule/schedule-range';
-import { recordReminderShown, toReminderKey, wasReminderShown } from '@/src/storage/reminder-state';
+import {
+  acceptReminder,
+  forgetAcceptedReminder,
+  recordReminderShown,
+  toReminderKey,
+  wasReminderShown,
+} from '@/src/storage/reminder-state';
+import { holdingCache } from '@/src/storage/schedule-cache';
 import type { AppSettings, ServiceAreaSelection } from '@/src/storage/settings';
-import { invalidateSelectionIfMatches, readSettingsState } from '@/src/storage/settings-repository';
+import {
+  decideWithSettings,
+  invalidateSelectionIfMatches,
+} from '@/src/storage/settings-repository';
+import {
+  currentWithdrawalEpoch,
+  withdrawalStatus,
+  withdrawnSince,
+} from '@/src/storage/withdrawal-epoch';
+import { armRecovery, type Recovery, retryDelay } from './reminder-recovery';
 
 /**
  * The collection reminder.
@@ -60,7 +91,9 @@ export const getNextReminderTimestamp = (time: string, referenceDate = new Date(
 
 export interface ReminderDependencies {
   readonly gateway: Gateway;
+  readonly waitForRetry?: (ms: number) => Promise<void>;
   readonly now?: () => Date;
+  readonly logger?: GatewayLogger;
 }
 
 /**
@@ -86,7 +119,14 @@ export interface ReminderDependencies {
  */
 export const scheduleNextReminder = async (settings?: AppSettings): Promise<void> => {
   if (settings === undefined) {
-    const state = await readSettingsState();
+    const state = await decideWithSettings((value) => value);
+    if (!state) {
+      // Do not clear an existing alarm or schedule from defaults on a failed read.
+      consoleGatewayLogger.warn('AbfallRadar could not read reminder settings', {
+        operation: 'scheduleNextReminder',
+      });
+      return;
+    }
 
     if (state.status === 'unsupported_version') {
       /**
@@ -143,29 +183,49 @@ interface ReminderSchedule {
  * the first is a reason to look further — and the caller distinguishes them by asking again with a refreshed
  * schedule rather than by being told which it was.
  */
-const dueCollection = (
+const dueCollections = (
   schedule: ReminderSchedule,
   settings: AppSettings,
-  now: Date,
-): CollectionEvent | null => {
   /**
-   * Today, and therefore the day being reminded about, in the zone the **source** publishes in.
-   *
-   * The zone comes from the response's own validated provenance, so nothing is guessed. Using the device zone,
-   * the service-worker process zone, or UTC instead would pick a different official calendar date for anyone
-   * whose device is set elsewhere, and a reminder is unprompted and tells someone to act: naming the wrong day
-   * is worse than saying nothing. This is the same rule the requested range already follows.
+   * The day being reminded about, derived once per run by the caller in the zone the **source** publishes in, so the
+   * official and the calculated collections are about the same day (closure review of revision 3, finding F).
    */
-  const today = deriveLocalDate(schedule.provenance.timeZone, now);
-  const reminderDate = addCalendarDays(today, settings.reminderDaysBefore);
-
+  reminderDate: string,
+): readonly CollectionEvent[] => {
   // The day itself has to be inside what this schedule covers. Outside it there is no data, so an absence of
   // events there says nothing at all and must never be read as nothing being scheduled.
   if (!isWithinRange(reminderDate, schedule.displayRange)) {
-    return null;
+    return [];
   }
 
-  const mapped = tryToDomainCollectionEvents([...schedule.events]);
+  /**
+   * The last boundary before an instruction is formed, applied to **each event object itself** before anything is
+   * grouped (closure review of revision 2, findings 1 and 1b).
+   *
+   * Every boundary before this one already refuses what is checked here — the HTTP client, the gateway's mapping, the
+   * stored entry's schema — and this one exists because a reminder is the one surface that tells somebody to act. An
+   * event is kept only when it stays inside its own declaration **and** the product's policy, and, for a drop-off,
+   * when its window lies on the day it claims, in the source's zone, at a named place. Revision 2 approved identities
+   * here and then kept any event carrying an approved one, so a second record reusing a paper collection's identity
+   * could carry a curbside hazardous instruction through; nothing is looked up by identity now.
+   *
+   * One identity is one collection: an exact repetition is one, and two records of one identity that disagree say
+   * nothing reliable about that collection, so neither is used — while every other collection that morning still is.
+   */
+  const timeZone = schedule.provenance.timeZone;
+  // Contradictions are found across **every** record, before anything is judged safe: a record dropped as unsafe
+  // still says its identity is not what the other record claims.
+  const identities = collapseIdentities(schedule.events);
+  const conflicting = new Set(identities.ok ? [] : identities.conflicting);
+  const safe = schedule.events.filter(
+    (event) =>
+      !conflicting.has(event.id) &&
+      isWithinRange(event.date, schedule.displayRange) &&
+      declaresCollectionMode(schedule.provenance, event.wasteType, event.collectionMode) &&
+      eventViolation(event, timeZone) === undefined,
+  );
+  const single = collapseIdentities(safe);
+  const mapped = single.ok ? tryToDomainCollectionEvents([...single.events]) : null;
 
   if (mapped === null) {
     /**
@@ -175,13 +235,10 @@ const dueCollection = (
      * silently end the run. Saying nothing is the correct outcome for a schedule this build cannot interpret —
      * a notification is unprompted and tells someone to act.
      */
-    return null;
+    return [];
   }
 
-  const events = mapped.filter((event) =>
-    // Only what this schedule actually covers.
-    isWithinRange(event.date, schedule.displayRange),
-  );
+  const events = mapped;
 
   /**
    * Calendar-date arithmetic throughout: both sides are `YYYY-MM-DD`, so no instant and no ambient zone is
@@ -192,15 +249,29 @@ const dueCollection = (
    * runs over the same data could announce different things. The order is the product's one total event order
    * from `@abfall-radar/schedule-format` — the same one the popup and the website feature by — so the
    * collection the notification names is the one both of them call next.
+   *
+   * Every one of them, not only the first: a drop-off that takes Schadstoffe and Elektrokleinteile on the
+   * same morning is two collections, and naming one would send somebody out with half of what is due.
+   * One collection listed twice is still one: the id is its content identity, so a repeat is dropped
+   * rather than named twice.
    */
-  const due = events
+  const seen = new Set<string>();
+
+  return events
     .filter(
       (candidate) =>
         candidate.date === reminderDate && settings.visibleWasteTypes.includes(candidate.type),
     )
-    .sort(compareEvents);
+    .filter((candidate) => {
+      if (seen.has(candidate.id)) {
+        return false;
+      }
 
-  return due[0] ?? null;
+      seen.add(candidate.id);
+
+      return true;
+    })
+    .sort(compareEvents);
 };
 
 /**
@@ -212,47 +283,20 @@ const dueCollection = (
  * change the lead time or the configured time, or hide a waste type, and the run in flight would still
  * deliver a notification assembled from settings that no longer exist.
  *
- * So the run's inputs are fingerprinted at the start and compared against storage again at the final
- * decision point. Anything that would have changed what this notification says, or whether it was due at
- * all, makes the run **superseded**: it notifies about nothing and records nothing, leaving the next run —
- * scheduled from the settings that actually apply — free to remind correctly.
- *
- * The weekday is included, not just the binding, because a confirmed Monday and a confirmed Tuesday
- * produce different days from the same rules. `reminderTime` is included although it only moves the alarm:
- * a saved change reschedules the alarm, and a run started by the old one should let the new one speak.
+ * Changes to the location, alarm or waste filter supersede the entire run. Recheck
+ * the household separately so a bin withdrawal never drops a valid official action.
+ * The queue covers the final read and invocation, not the notification promise.
  */
 const reminderInputsOf = (settings: AppSettings): string =>
   JSON.stringify([
     settings.selection === null
       ? null
       : [settings.selection.providerId, settings.selection.serviceAreaId],
-    settings.household === null
-      ? null
-      : [
-          settings.household.providerId,
-          settings.household.serviceAreaId,
-          settings.household.weekday,
-        ],
     settings.remindersEnabled,
     settings.reminderDaysBefore,
     settings.reminderTime,
     [...settings.visibleWasteTypes].sort(),
   ]);
-
-/**
- * Whether the settings this run was built from are still the settings in storage.
- *
- * Read immediately before notifying, from the same repository every writer goes through, so the answer is
- * the current one rather than the one this run started with. Unsupported stored settings count as changed:
- * a newer build has written them, and this build cannot say the run still matches what they mean.
- */
-const stillCurrent = async (inputs: string): Promise<boolean> => {
-  const state = await readSettingsState();
-
-  return state.status === 'unsupported_version'
-    ? false
-    : reminderInputsOf(state.settings) === inputs;
-};
 
 /**
  * The calculated household collections due on the reminder day, if any.
@@ -272,46 +316,86 @@ const stillCurrent = async (inputs: string): Promise<boolean> => {
  * That last one is what stops a reminder outliving its rules: the coverage window is applied here exactly
  * as it is on screen, so an expired transcription simply stops producing days.
  */
+interface DueHousehold {
+  /** The zone the rules' own source publishes in, which decided `date`. */
+  readonly timeZone: string;
+  readonly date: string;
+  readonly events: readonly CollectionEvent[];
+}
+
 const dueHouseholdCollections = async (
   gateway: Gateway,
   settings: AppSettings,
   selection: ServiceAreaSelection,
   now: Date,
-): Promise<CollectionEvent[]> => {
+  /** The official calendar's zone when it is known. Rules in another zone answer for another day, so they say nothing. */
+  officialZone: string | undefined,
+  onFailure: (failure: GatewayFailure) => void,
+): Promise<DueHousehold | null> => {
   const setup = settings.household;
 
-  if (
-    setup === null ||
-    setup.providerId !== selection.providerId ||
-    setup.serviceAreaId !== selection.serviceAreaId
-  ) {
-    return [];
+  if (!eligibleHousehold(setup, selection)) {
+    return null;
   }
 
   const result = await gateway.getHouseholdRules(setup.providerId);
 
-  if (!result.ok || result.data.verification === 'changed') {
-    // Unreadable says nothing, and `changed` says the transcription is out of date. Neither may produce
-    // a notification: an unprompted message naming a day somebody should act on must not be a guess.
-    return [];
+  if (!result.ok) {
+    onFailure(result.failure);
+    // Unreadable says nothing at all, and an unprompted message naming a day somebody should act on
+    // must never be a guess.
+    return null;
   }
 
   const rules = result.data;
-  const today = deriveLocalDate(rules.source.timeZone, now);
+  /*
+   * The zone comes from the rules rather than from the device, because a collection day is a date in the
+   * operator's zone.
+   *
+   * Every edition must agree on it. Taking the first one's would be an assumption nothing enforces, and
+   * the day a provider published two zones it would silently pick one: a reminder is unprompted and
+   * tells someone to act, so disagreement says nothing rather than guessing which half is right.
+   */
+  const zones = new Set(rules.editions.map((edition) => edition.source.timeZone));
+  const timeZone = zones.size === 1 ? [...zones][0] : undefined;
 
-  if (today === null) {
-    return [];
+  /*
+   * One notification names one morning. Revision 3 derived the official day in the calendar's zone and the calculated
+   * day in the rules' zone independently, so with two zones one notification announced collections of two different
+   * days as "tomorrow" (finding F). Rules in another zone than the official calendar are left out instead.
+   */
+  if (timeZone === undefined || (officialZone !== undefined && timeZone !== officialZone)) {
+    return null;
+  }
+
+  let today: string;
+
+  try {
+    today = deriveLocalDate(timeZone, now);
+  } catch {
+    return null;
   }
 
   const reminderDate = addCalendarDays(today, settings.reminderDaysBefore);
+  /*
+   * The calculation withholds per edition, so a date whose own year the operator has moved on from
+   * simply is not produced — while a neighbouring verified year still reminds. Checking one
+   * schedule-wide verdict here used to silence every reminder because some *other* year changed.
+   */
   const { collections } = householdCollectionsIn(rules, setup, {
     from: reminderDate,
     to: reminderDate,
   });
 
-  return collections
-    .filter((collection) => settings.visibleWasteTypes.includes(collection.type))
-    .map((collection) => toCollectionEvent(collection, setup.serviceAreaId));
+  return {
+    timeZone,
+    date: reminderDate,
+    events: collections
+      // A calculated day is a curbside instruction, so only a household bin may become one — whatever the rules say.
+      .filter((collection) => HouseholdBinSchema.safeParse(collection.type).success)
+      .filter((collection) => settings.visibleWasteTypes.includes(collection.type))
+      .map((collection) => toCollectionEvent(collection, setup.serviceAreaId)),
+  };
 };
 
 /** A restored cache entry, read as a reminder schedule. Its safe period is the intersection it recorded. */
@@ -374,24 +458,40 @@ const invalidateAuthoritativelyUnsupportedSelection = async (
 };
 
 /**
- * Fetches a schedule for the selected area, in the same order and under the same rules as the popup.
+ * What a refresh found out.
  *
- * Nothing provider-specific is requested until a **successful** catalogue has confirmed the provider exists
- * and is not demo data: a stored selection is schema-valid but its provider is only an identifier, and a
- * reminder built from demo data would be the most damaging possible form of presenting sample data as
- * official. Every step returns `null` on failure, so a network problem, a timeout, an unreadable response, or
- * a withdrawn calendar all end the same way — no notification, and no rejection escaping into the alarm
- * handler.
+ * - `withdrawn`: a **successful** catalogue or area list says this build can never serve the selection, and everything
+ *   held for it was withdrawn. The run ends there: revision 3 returned the same `null` as an unreachable network, so
+ *   the run went on to announce a calculated bin for the very area it had just withdrawn whenever clearing the
+ *   selection was refused (closure review of revision 3, finding C).
+ * - `refreshed`: the cache was brought up to date for the target range (whatever it decided).
+ * - `unavailable`: nothing could be learned — a failed request, an unusable zone, a window that has passed.
+ *
+ * The official zone comes with it when the area list stated one, so the day is decided in it even without a schedule.
+ */
+type RefreshOutcome =
+  | { readonly kind: 'withdrawn' }
+  | { readonly kind: 'refreshed' | 'unavailable'; readonly timeZone?: string };
+
+/**
+ * Brings the cache up to date for the selected area, in the same order and under the same rules as the popup.
+ *
+ * Nothing provider-specific is requested until a **successful** catalogue has confirmed the provider exists and is not
+ * demo data: a stored selection is schema-valid but its provider is only an identifier, and a reminder built from demo
+ * data would be the most damaging possible form of presenting sample data as official. No rejection escapes into the
+ * alarm handler. What the schedule says is read afterwards from the cache, in the final hold, never from here.
  */
 const refreshSchedule = async (
   gateway: Gateway,
   selection: ServiceAreaSelection,
   now: Date,
-): Promise<ReminderSchedule | null> => {
+  onFailure: (failure: GatewayFailure) => void,
+): Promise<RefreshOutcome> => {
   const providers = await gateway.listProviders();
 
   if (!providers.ok) {
-    return null;
+    onFailure(providers.failure);
+    return { kind: 'unavailable' };
   }
 
   const provider = providers.data.find((candidate) => candidate.id === selection.providerId);
@@ -404,44 +504,38 @@ const refreshSchedule = async (
      */
     await invalidateAuthoritativelyUnsupportedSelection(gateway, selection);
 
-    return null;
+    return { kind: 'withdrawn' };
   }
 
   const areas = await gateway.listServiceAreas(selection.providerId);
 
   if (!areas.ok) {
-    return null;
+    onFailure(areas.failure);
+    return { kind: 'unavailable' };
   }
 
   const area = areas.data.find((candidate) => candidate.id === selection.serviceAreaId);
 
-  if (area === undefined) {
-    // A complete area list that does not contain this area is the same conclusion as one that reports it
-    // unavailable, so it is withdrawn the same way rather than returning quietly.
+  if (area === undefined || !isAvailable(area.collectionEvents)) {
+    // A complete area list that does not contain this area, or reports it publishing no calendar any more, is the same
+    // authoritative conclusion as the catalogue's, withdrawn through the same helper. The alarm may be the first to
+    // learn it.
     await invalidateAuthoritativelyUnsupportedSelection(gateway, selection);
 
-    return null;
+    return { kind: 'withdrawn' };
   }
 
-  if (!isAvailable(area.collectionEvents)) {
-    // Authoritative: this area publishes no calendar any more. The alarm may well be the first thing to learn
-    // it, so it withdraws through the same helper the two absences above use.
-    await invalidateAuthoritativelyUnsupportedSelection(gateway, selection);
-
-    return null;
-  }
-
-  const calendar = toSourceCalendar(area.collectionEvents);
+  const calendar: SourceCalendar | undefined = toSourceCalendar(area.collectionEvents);
 
   if (calendar === undefined) {
-    return null;
+    return { kind: 'unavailable' };
   }
 
   const target = deriveTargetRange(calendar, now);
 
   if (target.kind !== 'covered') {
     // Outside the declared window, or a zone that cannot decide a date. Neither is a range to request.
-    return null;
+    return { kind: 'unavailable', timeZone: calendar.timeZone };
   }
 
   const events = await gateway.listCollectionEvents({
@@ -451,20 +545,8 @@ const refreshSchedule = async (
     to: target.range.to,
   });
 
-  if (!events.ok) {
-    return null;
-  }
-
-  // The gateway says which of the two this is. A response older than the stored entry comes back as that
-  // entry, already restored against the range that was requested, so its own intersection is the safe period.
-  return events.data.kind === 'live'
-    ? {
-        provenance: events.data.schedule.provenance,
-        // A live response was served for exactly the range asked for, which is what it may speak for.
-        displayRange: events.data.schedule.servedRange,
-        events: events.data.schedule.events,
-      }
-    : fromRestored(events.data.restored);
+  if (!events.ok) onFailure(events.failure);
+  return { kind: events.ok ? 'refreshed' : 'unavailable', timeZone: calendar.timeZone };
 };
 
 /** The curbside instruction, named so the mobile-drop-off tests can assert its exact absence. */
@@ -517,11 +599,262 @@ export const notificationMessageFor = (due: CollectionEvent): string | null => {
   }
 };
 
-export const showReminder = async ({
-  gateway,
-  now = () => new Date(),
-}: ReminderDependencies): Promise<void> => {
-  const state = await readSettingsState();
+/** Joins labels the way the title always has: commas, and " und " before the last. */
+const joinLabels = (labels: readonly string[]): string =>
+  labels.length <= 1
+    ? (labels[0] ?? '')
+    : `${labels.slice(0, -1).join(', ')} und ${labels.at(-1) ?? ''}`;
+
+/** The waste-type labels of some events, each once, in the order the events are given. */
+const uniqueLabels = (events: readonly CollectionEvent[]): string[] => [
+  ...new Set(events.map((event) => wasteLabels[event.type])),
+];
+
+/** The calculation disclosure. Scoped to named bins whenever anything else shares the notification. */
+const CALCULATED_DISCLOSURE =
+  'Berechnet aus den Regeln des Betriebs und deinem bestätigten Abfuhrtag';
+
+/**
+ * One thing to do, and the collections it applies to.
+ *
+ * Curbside collections share one action — put them out the evening before — whether official or calculated.
+ * A mobile drop-off is an appointment at one place in one window, so drop-offs share an action only when both
+ * the window and the place are identical: two windows on one morning are two different things to do, and merging
+ * them would lose one of them.
+ */
+type ReminderAction =
+  | { readonly kind: 'curbside'; readonly events: readonly CollectionEvent[] }
+  | {
+      readonly kind: 'drop_off';
+      readonly key: string;
+      readonly place: string;
+      readonly window: string;
+      readonly events: readonly CollectionEvent[];
+    };
+
+/**
+ * The actions due, in the order of their first collection. A drop-off whose window cannot be stated has no action
+ * and is left out, so no category is ever named without an instruction that applies to it.
+ *
+ * Revision 1 of Phase 3 withheld the whole notification instead, which silenced every independently valid
+ * collection of the morning because one window could not be formatted.
+ */
+const actionsOf = (due: readonly CollectionEvent[]): ReminderAction[] => {
+  const curbside: CollectionEvent[] = [];
+  const dropOffs = new Map<string, { place: string; window: string; events: CollectionEvent[] }>();
+  const order: string[] = [];
+
+  for (const event of due) {
+    switch (event.collectionMode) {
+      case 'curbside': {
+        if (curbside.length === 0) {
+          order.push('curbside');
+        }
+
+        curbside.push(event);
+        break;
+      }
+      case 'mobile_drop_off': {
+        const window = formatCollectionWindow(event.timing);
+
+        if (window === null) {
+          // Nothing correct can be said about this one collection, so it is left out — and with it its category,
+          // because the title names only what the message tells someone to do. Every other collection due that
+          // morning is independently valid and is still announced.
+          continue;
+        }
+
+        // Exact instants, zone and place: the identity of one appointment.
+        const key = JSON.stringify([
+          event.timing.startsAt,
+          event.timing.endsAt,
+          event.timing.timeZone,
+          event.location.name,
+        ]);
+        const group = dropOffs.get(key);
+
+        if (group === undefined) {
+          dropOffs.set(key, { place: event.location.name, window: window.text, events: [event] });
+          order.push(key);
+        } else {
+          group.events.push(event);
+        }
+
+        break;
+      }
+    }
+  }
+
+  return order.flatMap((key): ReminderAction[] => {
+    if (key === 'curbside') {
+      return [{ kind: 'curbside', events: curbside }];
+    }
+
+    const group = dropOffs.get(key);
+
+    return group === undefined ? [] : [{ kind: 'drop_off', key, ...group }];
+  });
+};
+
+/**
+ * The title and message of the one notification for one morning, or `null` when nothing correct can be said.
+ *
+ * Four things are kept apart: the **categories** (the title, each named once), the **method** each is collected
+ * by, the **presentation** (one notification per area and morning), and the **action** that applies to each
+ * category. The instruction comes from the method and is only ever stated next to the categories it applies to.
+ * It used to come from whichever collection sorted first and was then applied to everything in the title, which
+ * told people to put hazardous waste and electrical equipment out at the kerb whenever a bin was due the same day.
+ *
+ * - One action: the established wording, which the title already scopes.
+ * - Several actions: each sentence names its own categories, so no category is ever covered by another's action.
+ * - The calculation disclosure is scoped to the calculated bins whenever anything else is in the notification.
+ *
+ * Nothing is invented: places and windows are the operator's, and two published windows are stated as two,
+ * without claiming that either one is sufficient.
+ */
+export const reminderNotificationFor = (
+  due: readonly CollectionEvent[],
+  calculatedIds: ReadonlySet<string>,
+): { readonly title: string; readonly message: string } | null => {
+  // One collection listed twice is one: the id is its content identity.
+  const actions = actionsOf([...new Map(due.map((event) => [event.id, event])).values()]);
+
+  if (actions.length === 0) {
+    return null;
+  }
+
+  // What the notification speaks about: exactly the collections an action covers, in their order.
+  const unique = actions.flatMap((action) => action.events).sort(compareEvents);
+
+  const calculated = unique.filter((event) => calculatedIds.has(event.id));
+  const allCalculated = calculated.length === unique.length;
+  const disclosure =
+    calculated.length === 0
+      ? ''
+      : allCalculated
+        ? ` ${CALCULATED_DISCLOSURE}.`
+        : ` ${CALCULATED_DISCLOSURE}: ${joinLabels(uniqueLabels(calculated))}.`;
+  const single = actions.length === 1;
+
+  const sentences: string[] = [];
+
+  for (const action of actions) {
+    const [lead] = action.events;
+    // With one action the title already scopes it, so the established single-mode wording is kept verbatim.
+    const established = single && lead !== undefined ? notificationMessageFor(lead) : null;
+
+    if (single && established === null) {
+      return null;
+    }
+
+    const labels = joinLabels(uniqueLabels(action.events));
+
+    switch (action.kind) {
+      case 'curbside':
+        sentences.push(
+          `${established ?? `${labels}: heute Abend zur Abholung bereitstellen.`}${disclosure}`,
+        );
+        break;
+      case 'drop_off':
+        sentences.push(
+          established ??
+            `${labels}: Mobile Annahmestelle ${action.place}, geöffnet ${action.window}. Bitte selbst dorthin bringen.`,
+        );
+        break;
+    }
+  }
+
+  return {
+    title: `Morgen: ${joinLabels(uniqueLabels(unique))}`,
+    message: sentences.join(' '),
+  };
+};
+
+/**
+ * Whether this run may still give the area any instruction: the area is not known to be withdrawn (or its withdrawal
+ * status unknown), and no withdrawal of it began after the run captured `since`. Synchronous.
+ */
+const areaWithheld = (selection: ServiceAreaSelection, since: number): boolean =>
+  withdrawalStatus(selection) !== 'present' || withdrawnSince(selection, since);
+
+/** The source-local date at an instant, or `undefined` when the zone cannot decide one. Never throws. */
+const localDateOrUndefined = (timeZone: string, at: Date): string | undefined => {
+  try {
+    return deriveLocalDate(timeZone, at);
+  } catch {
+    return undefined;
+  }
+};
+
+type RunOutcome = 'done' | 'rolled_over' | 'gained' | { delay: number; ticket: Recovery };
+
+interface Decision {
+  readonly since: number;
+  inputs?: string;
+  recovered: boolean;
+}
+
+// Never wait while holding the cache or settings lock. Each re-entry
+// spends a different, non-renewable allowance and recomputes both parts
+// for the same selection, including any intervening cancellation.
+export const showReminder = async (
+  dependencies: ReminderDependencies,
+  resume?: Recovery,
+): Promise<void> => {
+  const now = dependencies.now ?? (() => new Date());
+  const decision: Decision = {
+    since: currentWithdrawalEpoch(),
+    recovered: !!resume,
+    ...(resume ? { inputs: resume.inputs } : {}),
+  };
+  const current = (ticket: Recovery) => {
+    const age = now().getTime() - ticket.start;
+    return age >= 0 && age <= 60000;
+  };
+  if (resume && !current(resume)) return;
+  let rechecked = false;
+  let rolled = false;
+  let disarm: (() => Promise<void>) | undefined;
+  try {
+    for (;;) {
+      const outcome = await remindOnce(dependencies, decision);
+      if (outcome === 'done') return;
+      if (outcome === 'rolled_over') {
+        if (rolled) return;
+        rolled = true;
+      } else if (outcome === 'gained') {
+        if (rechecked) return;
+        rechecked = true;
+      } else {
+        if (decision.recovered) return;
+        decision.recovered = true;
+        disarm = await armRecovery(outcome.ticket);
+        const wait =
+          dependencies.waitForRetry ??
+          ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+        await wait(outcome.delay);
+        if (!current(outcome.ticket)) return;
+      }
+    }
+  } finally {
+    await disarm?.();
+  }
+};
+const remindOnce = async (
+  { gateway, now = () => new Date(), logger = consoleGatewayLogger }: ReminderDependencies,
+  decision: Decision,
+): Promise<RunOutcome> => {
+  /*
+   * Captured before anything the run decides from is read, so a withdrawal of the area that begins at any later point —
+   * during the settings read, a refresh, the household rules or the final hold — is seen by the last check (finding C).
+   */
+  const { since } = decision;
+  const unreadable = () => {
+    logger.warn('AbfallRadar could not read reminder settings', { operation: 'showReminder' });
+    return 'done' as const;
+  };
+  const state = await decideWithSettings((value) => value);
+  if (!state) return unreadable();
 
   if (state.status === 'unsupported_version') {
     /**
@@ -531,14 +864,20 @@ export const showReminder = async ({
      * assembled from settings nobody chose — the invented-default case this whole guard exists for. Nothing is
      * requested and nothing is shown.
      */
-    return;
+    return 'done';
   }
 
   const settings = state.settings;
 
+  if (!settings.remindersEnabled) {
+    // Switched off: nothing is requested, nothing is shown and nothing is recorded (closure review of revision 2,
+    // finding 6).
+    return 'done';
+  }
+
   if (settings.selection === null) {
     // No selection blocks a notification as firmly as it blocks a schedule request. Nothing is requested.
-    return;
+    return 'done';
   }
 
   const selection = settings.selection;
@@ -547,94 +886,230 @@ export const showReminder = async ({
    * again at the final decision point, so a run overtaken by a save says nothing.
    */
   const inputs = reminderInputsOf(settings);
+  const reconsider = decision.inputs !== undefined;
+  decision.inputs ??= inputs;
+  if (inputs !== decision.inputs) return 'done';
+  let delay: number | undefined;
+  const onFailure = (failure: GatewayFailure) => {
+    if (!decision.recovered) delay = retryDelay(failure);
+  };
   /**
-   * One reading of the clock for the whole run, captured before anything is derived from it.
-   *
-   * A run performs several requests and can take seconds, so calling the clock again for each step could decide
-   * the cached fast path in one source-local day and the refreshed schedule in the next — naming a day that was
-   * the day being reminded about at neither instant. Every derivation below reads this one value.
+   * One reading of the clock for the whole decision. Every derivation below reads this value, and the final check
+   * compares the day it gives against a fresh reading, so a run cannot decide in one source-local day and act in the next.
    */
   const at = now();
-  const restored = await gateway.restoreCachedSchedule(selection);
+  /** The one day this run reminds about, asked of the cache directly rather than through a 90-day window (finding E). */
+  const day = { daysAhead: settings.reminderDaysBefore, at };
 
   /**
-   * The cache first, and it is a fast path rather than a prerequisite.
-   *
-   * It answers without touching the network, so when it does cover the day being reminded about nothing is
-   * fetched at all. When it does not — nothing stored, expired, evicted as inconsistent, or served for an
-   * earlier window — the reminder refreshes instead of giving up, which is what makes it independent of anyone
-   * having opened the popup.
+   * The cache first, and it is a fast path rather than a prerequisite. Restoring also brings this worker's knowledge of
+   * the area's withdrawal up to date — including one recorded by an earlier worker — before anything is decided.
    */
-  const cached = restored === null ? null : dueCollection(fromRestored(restored), settings, at);
-
-  let official = cached;
-
-  if (official === null) {
-    const refreshed = await refreshSchedule(gateway, selection, at);
-
-    official = refreshed === null ? null : dueCollection(refreshed, settings, at);
-  }
-
-  const calculated = await dueHouseholdCollections(gateway, settings, selection, at);
-  /**
-   * Everything due that day, in the product's one total order.
-   *
-   * Official and calculated collections land in one list rather than producing a notification each: two
-   * notifications for one morning is how an unprompted channel becomes noise, and naming only the first
-   * would leave somebody putting out one bin when two are due. So there is exactly one notification, and
-   * it names them all.
-   */
-  const due = [...(official === null ? [] : [official]), ...calculated].sort(compareEvents);
-  const primary = due[0];
-
-  if (primary === undefined) {
-    return;
-  }
-
-  const message = notificationMessageFor(primary);
-
-  if (message === null) {
-    // Nothing this build can say correctly about this event, so nothing is said — and nothing is recorded as
-    // shown either, so a later run with formattable data still reminds about it.
-    return;
-  }
+  const restored = await gateway.restoreCachedSchedule(selection, undefined, day);
 
   /*
-   * Keyed on the morning, not on a collection: one notification names everything due that day, so what
-   * must not repeat is the day. Keying it on the leading collection meant a changed set — the official
-   * schedule answering once and not the next time — produced a second notification for the same morning.
+   * A withdrawn area has nothing restorable, so it goes straight to the refresh below. That is deliberate: when clearing
+   * the selection was refused, this alarm is the only thing that can learn the area publishes again — a successful
+   * answer stored durably lifts the withdrawal — and an area still withdrawn ends the run there. Nothing is announced
+   * for it unless the checks after the refresh, and the final ones, find it present.
    */
-  const reminderKey = toReminderKey(selection.serviceAreaId, primary.date);
+  let officialZone = restored?.schedule.provenance.timeZone;
+  const restoredDate =
+    restored === null || officialZone === undefined
+      ? undefined
+      : localDateOrUndefined(officialZone, at);
+  const cachedDue =
+    restored === null || restoredDate === undefined
+      ? []
+      : dueCollections(
+          fromRestored(restored),
+          settings,
+          addCalendarDays(restoredDate, settings.reminderDaysBefore),
+        );
 
-  if (await wasReminderShown(reminderKey)) {
-    return;
+  /**
+   * Nothing due from the cache — the day unread, or read without a collection this person sees — refreshes once, so a
+   * correction published since the cache was written is still discovered. One schedule refresh. Only split backend snapshots require a covering read.
+   */
+  // The durable reader does no municipal I/O. Consult it even for a
+  // positive cache hit so an accepted cancellation can stop delivery.
+  if (reconsider || cachedDue.length === 0 || restored?.schedule.provenance.publication) {
+    const refreshed = await refreshSchedule(gateway, selection, at, onFailure);
+
+    if (refreshed.kind === 'withdrawn') {
+      return 'done';
+    }
+
+    officialZone ??= refreshed.timeZone;
   }
 
-  if (!(await stillCurrent(inputs))) {
-    /*
-     * Superseded while this run was in flight. Nothing is notified, and — just as importantly — nothing is
-     * recorded as shown: marking the morning done here would silence the run that the new settings
-     * deserve, turning a stale request into a permanently missed reminder.
+  if (areaWithheld(selection, since)) {
+    return 'done';
+  }
+
+  if (delay !== undefined) return { delay, ticket: { inputs, start: now().getTime() } };
+  const household = await dueHouseholdCollections(
+    gateway,
+    settings,
+    selection,
+    at,
+    officialZone,
+    onFailure,
+  );
+  if (delay !== undefined) return { delay, ticket: { inputs, start: now().getTime() } };
+  const originallyEligible = eligibleHousehold(settings.household, selection);
+
+  /**
+   * The final decision, taken where no cache write of this worker can overtake it.
+   *
+   * Everything above only prepares. Inside one hold of the cache (`holdingCache`), restored through the gateway's own
+   * withdrawal checks, the official collections due on the day are read again from what is stored now, the settings
+   * are read again, the morning is checked against what was already shown, and the notification is created — so a
+   * cancellation stored by a concurrent refresh either lands before this decision and is honoured, or waits until the
+   * notification exists.
+   *
+   * Settings saves through this worker are serialized through notification submission. Other worker
+   * instances and direct external storage writes are outside that queue.
+   * Across a worker that is killed between creating the notification and recording it, the morning can be
+   * notified again on restart: delivery is at least once, never exactly once.
+   */
+  return holdingCache(async (read): Promise<RunOutcome> => {
+    if (areaWithheld(selection, since)) {
+      return 'done';
+    }
+
+    const current = await gateway.restoreCachedSchedule(selection, read, day);
+    // The day is decided in the official calendar's zone whenever one is known; calculated bins in another zone were
+    // already left out, and are checked again below against the zone actually used.
+    const zone = current?.schedule.provenance.timeZone ?? officialZone ?? household?.timeZone;
+    const today = zone === undefined ? undefined : localDateOrUndefined(zone, at);
+
+    if (zone === undefined || today === undefined) {
+      return 'done';
+    }
+
+    const reminderDate = addCalendarDays(today, settings.reminderDaysBefore);
+    const official =
+      current === null ? [] : dueCollections(fromRestored(current), settings, reminderDate);
+    const calculated =
+      household !== null && household.timeZone === zone && household.date === reminderDate
+        ? household.events
+        : [];
+    /**
+     * Everything due that day, in the product's one total order.
+     *
+     * Official and calculated collections land in one list rather than producing a notification each: two
+     * notifications for one morning is how an unprompted channel becomes noise, and naming only the first
+     * would leave somebody putting out one bin when two are due. So there is exactly one notification, and
+     * it names them all.
+     *
+     * Every calculated event is held to the product policy before anything is grouped, like the official ones in
+     * `dueCollections`: a household bin, permitted at the kerb, told to go out at the kerb.
      */
-    return;
-  }
+    const due = [
+      ...official,
+      ...calculated.filter(
+        (event) =>
+          HouseholdBinSchema.safeParse(event.type).success &&
+          event.collectionMode === 'curbside' &&
+          isPermittedCollectionMode(event.type, event.collectionMode),
+      ),
+    ].sort(compareEvents);
 
-  const calculatedNames = new Set(calculated.map((event) => event.id));
-  /*
-   * Provenance, in the notification itself. A calculated collection is worked out from the operator's
-   * published rules and a weekday somebody confirmed, and an unprompted message telling them to put a bin
-   * out has to say which of the two kinds of date it is naming.
-   */
-  const provenance = due.some((event) => calculatedNames.has(event.id))
-    ? ' Berechnet aus den Regeln des Betriebs und deinem bestätigten Abfuhrtag.'
-    : '';
+    if (due.length === 0) {
+      if (originallyEligible) return 'done';
+      return decideWithSettings((latest) =>
+        latest?.status === 'ready' &&
+        reminderInputsOf(latest.settings) === inputs &&
+        eligibleHousehold(latest.settings.household, selection)
+          ? ('gained' as const)
+          : ('done' as const),
+      );
+    }
 
-  await browser.notifications.create(reminderKey, {
-    type: 'basic',
-    iconUrl: browser.runtime.getURL('/icons/128.png'),
-    title: `Morgen: ${due.map((event) => wasteLabels[event.type]).join(' und ')}`,
-    message: `${message}${provenance}`,
+    const notification = reminderNotificationFor(due, new Set(calculated.map((event) => event.id)));
+
+    if (notification === null) {
+      // Nothing this build can say correctly about anything due, so nothing is said — and nothing is recorded
+      // as shown either, so a later run with formattable data still reminds about it.
+      return 'done';
+    }
+
+    /*
+     * Keyed on the area and the morning the run decided about — the same day every collection in it falls on. Checked
+     * inside the hold, so two alarms for one morning are serialized and the second one sees the first.
+     */
+    const reminderKey = toReminderKey(selection.serviceAreaId, reminderDate);
+
+    if (await wasReminderShown(reminderKey)) {
+      return 'done';
+    }
+
+    // A changed household answer invalidates only the calculated part. Rebuild
+    // the instructions from official events alone, including any drop-offs.
+    const action = await decideWithSettings((latest) => {
+      if (!latest) return unreadable();
+      if (
+        latest.status !== 'ready' ||
+        !latest.settings.remindersEnabled ||
+        reminderInputsOf(latest.settings) !== inputs
+      )
+        return 'done' as const;
+      const active = latest.settings.household;
+      const eligible = eligibleHousehold(active, selection);
+      if (eligible && !originallyEligible) return 'gained' as const;
+      // A replacement weekday can add a different bin to this morning. Do
+      // not consume its deduplication key with a decision for the old day.
+      if (eligible && active.weekday !== settings.household?.weekday) return 'done' as const;
+      const payload =
+        calculated.length === 0 || eligible
+          ? notification
+          : reminderNotificationFor(official, new Set());
+      if (!payload) return 'done' as const;
+      if (areaWithheld(selection, since)) {
+        return 'done' as const;
+      }
+
+      if (localDateOrUndefined(zone, now()) !== today) {
+        return 'rolled_over' as const;
+      }
+
+      acceptReminder(reminderKey);
+
+      try {
+        return {
+          submitted: browser.notifications.create(reminderKey, {
+            type: 'basic',
+            iconUrl: browser.runtime.getURL('/icons/128.png'),
+            title: payload.title,
+            message: payload.message,
+          }),
+        };
+      } catch {
+        forgetAcceptedReminder(reminderKey);
+        logger.warn('AbfallRadar could not show a reminder', { operation: 'showReminder' });
+        return 'done' as const;
+      }
+    });
+    if (typeof action === 'string') return action;
+    try {
+      await action.submitted;
+    } catch {
+      // Refused by the browser — permission withdrawn, or the platform declined it. Reported without its error,
+      // which can carry platform detail, and **not** recorded as shown, so a later alarm reminds again.
+      forgetAcceptedReminder(reminderKey);
+      logger.warn('AbfallRadar could not show a reminder', { operation: 'showReminder' });
+
+      return 'done';
+    }
+
+    try {
+      await recordReminderShown(reminderKey);
+    } catch {
+      // Kept as accepted in this worker, and recorded by the next run that finds it unrecorded.
+      logger.warn('AbfallRadar could not record a shown reminder', { operation: 'showReminder' });
+    }
+
+    return 'done';
   });
-
-  await recordReminderShown(reminderKey);
 };

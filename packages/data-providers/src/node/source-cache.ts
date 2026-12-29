@@ -2,27 +2,35 @@ import type { CollectionEvent } from '@abfall-radar/domain';
 import {
   type CollectionSourceManifest,
   isSourceFailureError,
-  type SourceFailureError,
+  SourceFailureError,
+  type SourceFailureReason,
   type SourceFreshness,
   type StaleWarning,
 } from '../source';
 import type { Clock } from './dependencies';
 
 /**
- * Process-local per-source cache with stale-if-error semantics.
+ * Process-local per-edition cache with stale-if-error semantics.
  *
  * Lost on restart and not shared between instances, which ADR 0003 accepts for now: a shared cache or
- * a scheduled refresh job becomes necessary only once more than one instance runs.
+ * a scheduled refresh job becomes necessary only once more than one instance runs. Everything this cache
+ * protects — the retained snapshot and the revision order below — therefore holds for one process
+ * lifetime only, and nothing here may be described as durable history.
+ *
+ * Keyed by provider, area **and edition**, so one edition's failure, retention and revision history never
+ * touch another's: publishing a new year cannot evict the previous year's retained retrieval.
  */
 
 export const FRESH_TTL_MS = 6 * 60 * 60 * 1000;
 
 export const STALE_IF_ERROR_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 
-interface CacheEntry {
-  readonly events: readonly CollectionEvent[];
+interface CacheEntry<T> {
+  readonly snapshot: T;
   /** The timestamp of the last *successful* retrieval. Never advanced by a failed refresh. */
   readonly retrievedAt: Date;
+  /** Why the latest refresh after it failed, until a refresh succeeds again. */
+  readonly failure?: SourceFailureReason;
 }
 
 /**
@@ -32,35 +40,65 @@ interface CacheEntry {
  * `unexpected` is kept distinct from `source-failure` on purpose: a bug in our own code must surface as
  * an internal error, not be dressed up as an upstream problem and hidden behind stale data.
  */
-type RefreshOutcome =
-  | { readonly status: 'fulfilled'; readonly events: readonly CollectionEvent[] }
+type RefreshOutcome<T> =
+  | { readonly status: 'fulfilled'; readonly snapshot: T; readonly retrievedAt: Date }
   | { readonly status: 'source-failure'; readonly failure: SourceFailureError }
   | { readonly status: 'unexpected'; readonly error: unknown };
 
-export interface CachedSchedule {
-  readonly events: readonly CollectionEvent[];
+export interface CachedSchedule<T = readonly CollectionEvent[]> {
+  readonly snapshot: T;
   readonly retrievedAt: Date;
   readonly freshness: SourceFreshness;
   readonly staleWarning?: StaleWarning;
 }
 
-export interface ScheduleCacheOptions {
+export interface ScheduleCacheOptions<T> {
   readonly clock: Clock;
-  readonly refresh: (manifest: CollectionSourceManifest) => Promise<readonly CollectionEvent[]>;
+  readonly refresh: (manifest: CollectionSourceManifest) => Promise<T>;
+  /**
+   * Admits a successful retrieval, or refuses it. Called for every successful retrieval, the first included, at
+   * the moment it completes and synchronously with storing it: whatever else the caller keeps about the source
+   * is committed in the same step as the retrieval itself, so no reader ever observes one without the other.
+   *
+   * A reason refuses it: the retrieval is treated exactly like a failed refresh, so the retained state keeps being
+   * served under the ordinary stale-if-error limit, and the refusal is reported.
+   */
+  readonly accept?: (
+    candidate: T,
+    manifest: CollectionSourceManifest,
+    retrievedAt: Date,
+  ) => { readonly accepted: true } | { readonly refused: SourceFailureReason };
 }
 
-export interface ScheduleCache {
-  read(manifest: CollectionSourceManifest): Promise<CachedSchedule>;
+export interface ScheduleCache<T = readonly CollectionEvent[]> {
+  read(manifest: CollectionSourceManifest): Promise<CachedSchedule<T>>;
+  /**
+   * The edition's current retrieval as of now, without retrieving anything: the latest accepted retrieval while it
+   * is within the stale limit, or `undefined`. Synchronous, so several editions read in one call observe one state.
+   */
+  current(manifest: CollectionSourceManifest): CachedSchedule<T> | undefined;
 }
 
 const cacheKey = (manifest: CollectionSourceManifest): string =>
-  `${manifest.providerId}:${manifest.serviceAreaId}`;
+  JSON.stringify([manifest.providerId, manifest.serviceAreaId, manifest.editionId]);
 
-export const createScheduleCache = ({ clock, refresh }: ScheduleCacheOptions): ScheduleCache => {
-  const entries = new Map<string, CacheEntry>();
-  const inFlight = new Map<string, Promise<RefreshOutcome>>();
+export const createScheduleCache = <T = readonly CollectionEvent[]>({
+  clock,
+  refresh,
+  accept,
+}: ScheduleCacheOptions<T>): ScheduleCache<T> => {
+  const entries = new Map<string, CacheEntry<T>>();
+  const inFlight = new Map<string, Promise<RefreshOutcome<T>>>();
 
-  const runRefresh = (manifest: CollectionSourceManifest): Promise<RefreshOutcome> => {
+  const noteFailure = (key: string, failure: SourceFailureReason): void => {
+    const retained = entries.get(key);
+
+    if (retained !== undefined) {
+      entries.set(key, { ...retained, failure });
+    }
+  };
+
+  const runRefresh = (manifest: CollectionSourceManifest): Promise<RefreshOutcome<T>> => {
     const key = cacheKey(manifest);
     const existing = inFlight.get(key);
 
@@ -69,13 +107,35 @@ export const createScheduleCache = ({ clock, refresh }: ScheduleCacheOptions): S
       return existing;
     }
 
-    const started = (async (): Promise<RefreshOutcome> => {
+    const started = (async (): Promise<RefreshOutcome<T>> => {
       try {
-        return { status: 'fulfilled', events: await refresh(manifest) };
+        const candidate = await refresh(manifest);
+        /*
+         * Admission and storage happen here, once, at the moment the retrieval completes — not in each caller after
+         * it resumes. A caller resuming late can therefore never store an outcome over a newer one, and every caller
+         * sharing this refresh observes the same stored state.
+         */
+        const at = clock.now();
+        const decision =
+          accept === undefined ? { accepted: true as const } : accept(candidate, manifest, at);
+
+        if ('refused' in decision) {
+          noteFailure(key, decision.refused);
+
+          return { status: 'source-failure', failure: new SourceFailureError(decision.refused) };
+        }
+
+        entries.set(key, { snapshot: candidate, retrievedAt: at });
+
+        return { status: 'fulfilled', snapshot: candidate, retrievedAt: at };
       } catch (error) {
-        return isSourceFailureError(error)
-          ? { status: 'source-failure', failure: error }
-          : { status: 'unexpected', error };
+        if (!isSourceFailureError(error)) {
+          return { status: 'unexpected', error };
+        }
+
+        noteFailure(key, error.reason);
+
+        return { status: 'source-failure', failure: error };
       }
     })().finally(() => {
       inFlight.delete(key);
@@ -86,7 +146,7 @@ export const createScheduleCache = ({ clock, refresh }: ScheduleCacheOptions): S
     return started;
   };
 
-  const read = async (manifest: CollectionSourceManifest): Promise<CachedSchedule> => {
+  const read = async (manifest: CollectionSourceManifest): Promise<CachedSchedule<T>> => {
     const key = cacheKey(manifest);
     const cached = entries.get(key);
 
@@ -94,7 +154,7 @@ export const createScheduleCache = ({ clock, refresh }: ScheduleCacheOptions): S
       cached !== undefined &&
       clock.now().getTime() - cached.retrievedAt.getTime() < FRESH_TTL_MS
     ) {
-      return { events: cached.events, retrievedAt: cached.retrievedAt, freshness: 'fresh' };
+      return { snapshot: cached.snapshot, retrievedAt: cached.retrievedAt, freshness: 'fresh' };
     }
 
     const outcome = await runRefresh(manifest);
@@ -104,11 +164,7 @@ export const createScheduleCache = ({ clock, refresh }: ScheduleCacheOptions): S
     }
 
     if (outcome.status === 'fulfilled') {
-      const entry: CacheEntry = { events: outcome.events, retrievedAt: clock.now() };
-
-      entries.set(key, entry);
-
-      return { events: entry.events, retrievedAt: entry.retrievedAt, freshness: 'fresh' };
+      return { snapshot: outcome.snapshot, retrievedAt: outcome.retrievedAt, freshness: 'fresh' };
     }
 
     const fallback = entries.get(key);
@@ -118,7 +174,7 @@ export const createScheduleCache = ({ clock, refresh }: ScheduleCacheOptions): S
       clock.now().getTime() - fallback.retrievedAt.getTime() <= STALE_IF_ERROR_MAX_MS
     ) {
       return {
-        events: fallback.events,
+        snapshot: fallback.snapshot,
         // The last successful retrieval time, so a stale response never claims to be newer than it is.
         retrievedAt: fallback.retrievedAt,
         freshness: 'stale',
@@ -131,5 +187,30 @@ export const createScheduleCache = ({ clock, refresh }: ScheduleCacheOptions): S
     throw outcome.failure;
   };
 
-  return { read };
+  const current = (manifest: CollectionSourceManifest): CachedSchedule<T> | undefined => {
+    const entry = entries.get(cacheKey(manifest));
+
+    if (entry === undefined) {
+      return undefined;
+    }
+
+    const age = clock.now().getTime() - entry.retrievedAt.getTime();
+
+    if (age > STALE_IF_ERROR_MAX_MS) {
+      return undefined;
+    }
+
+    if (age < FRESH_TTL_MS && entry.failure === undefined) {
+      return { snapshot: entry.snapshot, retrievedAt: entry.retrievedAt, freshness: 'fresh' };
+    }
+
+    return {
+      snapshot: entry.snapshot,
+      retrievedAt: entry.retrievedAt,
+      freshness: 'stale',
+      ...(entry.failure === undefined ? {} : { staleWarning: { reason: entry.failure } }),
+    };
+  };
+
+  return { read, current };
 };

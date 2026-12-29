@@ -33,6 +33,11 @@ export interface ScheduleView {
   readonly timeZone: string;
   readonly range: { readonly from: IsoDate; readonly to: IsoDate };
   readonly source: ScheduleSourceDetails;
+  /**
+   * True when `range` is less than what was requested, because some later or earlier days could not be
+   * read or are not published. Nothing beyond `range` may then be described as absent.
+   */
+  readonly incomplete?: boolean;
 }
 
 /** The language a surface is rendered in, and the copy for it. */

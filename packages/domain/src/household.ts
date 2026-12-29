@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { WasteTypeSchema } from './waste';
+import { HouseholdBinSchema } from './collection-policy';
 
 /**
  * The municipal rules a household collection is calculated from.
@@ -49,8 +49,9 @@ export type IsoWeekday = z.infer<typeof IsoWeekdaySchema>;
  * second municipality may well state the opposite one — or none at all.
  */
 export const WeekParityRuleSchema = z.strictObject({
-  even: WasteTypeSchema,
-  odd: WasteTypeSchema,
+  // Only a household bin: the calculated day becomes a curbside instruction (see `HouseholdBinSchema`).
+  even: HouseholdBinSchema,
+  odd: HouseholdBinSchema,
 });
 
 export type WeekParityRule = z.infer<typeof WeekParityRuleSchema>;
@@ -125,39 +126,216 @@ export const HouseholdRuleSourceSchema = z.strictObject({
 export type HouseholdRuleSource = z.infer<typeof HouseholdRuleSourceSchema>;
 
 /**
- * The complete rule set for one provider and one period.
+ * One published rule edition: the operator's rules for one ISO week-year.
  *
- * `coverage` is a hard boundary, not a hint. The published table states the replacements for a year and
- * stops; the week after its last row may or may not be moved by the next year's holidays, and nobody
- * can tell from this document which. Generating past `coverage.to` would be inventing dates that look
- * exactly as trustworthy as the transcribed ones.
+ * An edition exists because a municipality states these rules **per year** and may state a different
+ * rule for the next one. Koblenz did exactly that: 2026 is a 53-week ISO year, so ISO 2026-W53 and
+ * ISO 2027-W01 are both odd, and the operator inverted the 2027 parity to keep the two bins
+ * alternating. An edition is therefore not a formatting detail — it is the unit a parity rule is
+ * published, verified and superseded in.
+ *
+ * `weekYear` is the **ISO week-year** the parity governs, not the calendar year. The two differ at
+ * every year boundary, and the difference is the whole point: 2027-01-01 belongs to ISO 2026-W53 and
+ * is therefore governed by the 2026 edition, which is how the alternation stays unbroken. Keying on
+ * the calendar year would put two consecutive odd weeks under opposite rules and silently swap one
+ * household's bins for a week.
+ *
+ * Every edition carries its **own** source, digests, checks and verification, because they fail
+ * independently. A newly published next year must never invalidate the year a household is living in,
+ * and a real change to one year must still be caught.
  */
-export const HouseholdCollectionRulesSchema = z.strictObject({
-  providerId: z.string().min(1),
-  cityId: z.string().min(1),
-  /** The period the replacements are complete for, inclusive. */
-  coverage: z.strictObject({ from: CalendarDateSchema, to: CalendarDateSchema }),
+/** An inclusive run of calendar dates. Validated as a range, not as two independent fields. */
+export const DateRangeSchema = z
+  .strictObject({ from: CalendarDateSchema, to: CalendarDateSchema })
+  .refine((range) => range.from <= range.to, {
+    message: 'a date range must not end before it starts',
+  });
+
+export type DateRange = z.infer<typeof DateRangeSchema>;
+
+export const HouseholdRuleEditionSchema = z.strictObject({
+  /** Opaque and stable, so a revision history can refer to one edition without parsing a year out. */
+  editionId: z.string().min(1),
+  /**
+   * The ISO week-year this edition's parity rule governs.
+   *
+   * A nominal collection date selects its edition by the ISO week-year of that date. Nothing else
+   * selects an edition, and no edition is ever inferred from a neighbouring one.
+   */
+  weekYear: z.number().int(),
+  /**
+   * The nominal dates this edition is evidence for, inclusive — a hard boundary, not a hint.
+   *
+   * It is bounded by what the operator actually published, never by what a year happens to contain.
+   * Generating past it would produce dates indistinguishable on screen from transcribed ones.
+   */
+  coverage: DateRangeSchema,
+  /**
+   * The nominal dates this edition's **table** is the complete statement for, inclusive.
+   *
+   * Separate from `coverage`, and the separation is the point. `coverage` says which dates this
+   * edition's *parity rule* governs; this says which dates its *replacement table* accounts for. The
+   * two genuinely differ at a year boundary: an operator states the parity for a whole ISO week-year,
+   * then publishes the table describing the week that straddles New Year in the **arriving** year's
+   * document. The outgoing edition therefore governs the bin on 2027-01-01 while the arriving
+   * edition's table is what says the collection moves to the Saturday.
+   *
+   * Inside this range an absent row means the operator leaves that date alone — the only reading under
+   * which absence is evidence of anything. Outside it the same absence means nothing at all, so a
+   * nominal date no edition is authoritative for produces no collection rather than an assumed one.
+   *
+   * Overlap between editions is legitimate where two published tables describe the same days. They are
+   * then required to agree; a disagreement withholds the date instead of picking a publication.
+   */
+  replacementAuthority: DateRangeSchema,
   parity: WeekParityRuleSchema,
   replacements: z.array(CollectionDateReplacementSchema),
   source: HouseholdRuleSourceSchema,
-  /**
-   * The transcription's own identity, so a client can tell one revision from another and a cache can be
-   * invalidated when the transcription changes rather than only when the source does.
-   */
+  /** The transcription's own identity, bumped when the rows change whether or not the source did. */
   revision: z.string().min(1),
-  /** When the automatic checks last ran against the published sources. */
-  checkedAt: z.string().datetime(),
   /**
-   * The date through which a person has read the operator's announcements for amendments to the table.
+   * The date through which a person has read the operator's announcements for amendments to **this**
+   * edition's table.
    *
-   * Human work, stated as data, because nothing automatic covers it: an announcement published after
-   * this date could amend a row and this build would not know.
+   * Human work, stated as data. Nothing automatic may advance it: retrieving a page establishes that
+   * bytes arrived, never that somebody understood what a notice changes.
    */
   announcementsReviewedThrough: CalendarDateSchema,
   checks: HouseholdRuleChecksSchema,
-  /** The three checks in one word: `changed` if any changed, `verified` only if all three verified. */
+  /** The three checks in one word, for this edition alone. */
   verification: RuleVerificationSchema,
 });
+
+export type HouseholdRuleEdition = z.infer<typeof HouseholdRuleEditionSchema>;
+
+/**
+ * The invariants a set of editions has to satisfy before anything calculates a date from it.
+ *
+ * Both are about **ambiguity**, which is the one malformation that does not announce itself: a second
+ * edition claiming an ISO week-year another already claims produces a perfectly well-formed answer
+ * whose bin depends on which one a reader happened to reach first. Two rows in a database, two
+ * revisions of one year, or one serialization order rather than another would decide what somebody
+ * puts outside their door. Rejected here, at the boundary, rather than resolved anywhere downstream.
+ *
+ * A row outside the range its own table is authoritative for is refused for the same reason: the
+ * calculation would silently ignore it, and a transcribed replacement that is silently ignored is a
+ * collection date quietly going missing.
+ */
+export interface EditionInvariantViolation {
+  /** Where in a parsed `editions` array the violation is, for a schema issue path. */
+  readonly path: readonly (string | number)[];
+  readonly message: string;
+}
+
+/**
+ * Every way a set of editions is ambiguous, as a list rather than as a thrown error.
+ *
+ * One implementation, used by everything that admits editions into the system: this package's schema,
+ * and the HTTP route that serializes a provider's result. Those were two separate refinements, and a
+ * provider result that never went through a schema reached the wire unchecked — which is how an
+ * ambiguous edition set became a successful response whose parity rule depended on array order.
+ *
+ * Returned as data so each caller can use its own failure vocabulary: a Zod issue in a schema, a
+ * documented upstream-source problem at a route. The rule itself is stated once.
+ */
+export const editionInvariantViolations = (
+  editions: readonly HouseholdRuleEdition[],
+): EditionInvariantViolation[] => {
+  const violations: EditionInvariantViolation[] = [];
+  const seenIds = new Set<string>();
+  const seenWeekYears = new Set<number>();
+
+  for (const [index, edition] of editions.entries()) {
+    if (seenIds.has(edition.editionId)) {
+      violations.push({
+        path: ['editions', index, 'editionId'],
+        message: `duplicate edition ${edition.editionId}`,
+      });
+    }
+
+    if (seenWeekYears.has(edition.weekYear)) {
+      violations.push({
+        path: ['editions', index, 'weekYear'],
+        message: `two editions claim ISO week-year ${edition.weekYear}`,
+      });
+    }
+
+    seenIds.add(edition.editionId);
+    seenWeekYears.add(edition.weekYear);
+
+    /*
+     * One answer per nominal date, within the one table.
+     *
+     * Two editions disagreeing about a day is a contradiction between two documents, and ADR 0008
+     * resolves it by withholding that day. Two rows of *one* table disagreeing is different in kind:
+     * the document that is supposed to settle the question contradicts itself, so there is nothing
+     * to withhold against and no disclosure to make. Left to the consumers it is worse than
+     * undefined — this calculation takes the first matching row and the installed AR-009 client
+     * takes the last, so the two put different dates on screen from one response, and reversing the
+     * array swaps them. A restatement of the same row is not a conflict and stays accepted.
+     */
+    const assertedBy = new Map<string, { readonly actualDate: string; readonly reason: string }>();
+
+    for (const [row, replacement] of edition.replacements.entries()) {
+      if (
+        replacement.nominalDate < edition.replacementAuthority.from ||
+        replacement.nominalDate > edition.replacementAuthority.to
+      ) {
+        violations.push({
+          path: ['editions', index, 'replacements', row, 'nominalDate'],
+          message: `${replacement.nominalDate} lies outside the range this table is authoritative for`,
+        });
+      }
+
+      const already = assertedBy.get(replacement.nominalDate);
+
+      if (
+        already !== undefined &&
+        (already.actualDate !== replacement.actualDate || already.reason !== replacement.reason)
+      ) {
+        violations.push({
+          path: ['editions', index, 'replacements', row, 'nominalDate'],
+          message: `this table gives ${replacement.nominalDate} two different replacements`,
+        });
+      }
+
+      assertedBy.set(replacement.nominalDate, {
+        actualDate: replacement.actualDate,
+        reason: replacement.reason,
+      });
+    }
+  }
+
+  return violations;
+};
+
+const editionsAreUnambiguous = (
+  rules: { readonly editions: readonly HouseholdRuleEdition[] },
+  ctx: z.RefinementCtx,
+): void => {
+  for (const violation of editionInvariantViolations(rules.editions)) {
+    ctx.addIssue({ code: 'custom', path: [...violation.path], message: violation.message });
+  }
+};
+
+/**
+ * Every rule edition a provider publishes, with the attribution they share.
+ *
+ * The editions are the whole truth: there is deliberately no top-level parity, coverage or
+ * verification to disagree with them. A surface that wants one word for "can I show these dates"
+ * asks the calculation, which answers for the range actually requested — because the honest answer
+ * depends on which editions that range touches, and a changed next year says nothing about this one.
+ */
+export const HouseholdCollectionRulesSchema = z
+  .strictObject({
+    providerId: z.string().min(1),
+    cityId: z.string().min(1),
+    /** At least one. Never assumed contiguous or ordered, because a gap is a real answer. */
+    editions: z.array(HouseholdRuleEditionSchema).min(1),
+    /** When the automatic checks last ran. One moment for the whole read, not per edition. */
+    checkedAt: z.string().datetime(),
+  })
+  .superRefine(editionsAreUnambiguous);
 
 export type HouseholdCollectionRules = z.infer<typeof HouseholdCollectionRulesSchema>;
 
@@ -175,3 +353,22 @@ export const HouseholdBinSetupSchema = z.strictObject({
 });
 
 export type HouseholdBinSetup = z.infer<typeof HouseholdBinSetupSchema>;
+
+/** Local answers for the two-bin calculation. Never part of municipal evidence. */
+export const HouseholdProfileSchema = z.enum(['both', 'grey', 'unsure']);
+export type HouseholdProfile = z.infer<typeof HouseholdProfileSchema>;
+export const HouseholdConfigurationSchema = HouseholdBinSetupSchema.extend({
+  profile: HouseholdProfileSchema.nullable(),
+  weekday: IsoWeekdaySchema.nullable(),
+});
+export type HouseholdConfiguration = z.infer<typeof HouseholdConfigurationSchema>;
+
+export const eligibleHousehold = (
+  setup: HouseholdConfiguration | null,
+  location: Pick<HouseholdConfiguration, 'providerId' | 'serviceAreaId'> | null,
+): setup is HouseholdBinSetup & { profile: 'both' } =>
+  setup?.profile === 'both' &&
+  location !== null &&
+  setup.providerId === location.providerId &&
+  setup.serviceAreaId === location.serviceAreaId &&
+  IsoWeekdaySchema.safeParse(setup.weekday).success;

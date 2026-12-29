@@ -12,6 +12,8 @@ export const BERLIN_ZONE_LINE = 'X-WR-TIMEZONE:Europe/Berlin';
 
 export interface AllDayEventOptions {
   readonly uid?: string;
+  /** Further raw property lines, such as `STATUS:CANCELLED` or `SEQUENCE:2`, written before `SUMMARY`. */
+  readonly properties?: readonly string[];
   readonly summary: string;
   /** Raw `VALUE=DATE` form, for example `20260107`. */
   readonly date: string;
@@ -25,6 +27,7 @@ export const allDayEvent = ({
   date,
   endDate,
   location,
+  properties = [],
 }: AllDayEventOptions): string =>
   [
     'BEGIN:VEVENT',
@@ -33,12 +36,15 @@ export const allDayEvent = ({
     `DTSTART;VALUE=DATE:${date}`,
     ...(endDate === undefined ? [] : [`DTEND;VALUE=DATE:${endDate}`]),
     ...(location === undefined ? [] : [`LOCATION:${location}`]),
+    ...properties,
     `SUMMARY:${summary}`,
     'END:VEVENT',
   ].join(CRLF);
 
 export interface TimedEventOptions {
   readonly uid?: string;
+  /** Further raw property lines, such as `STATUS:CANCELLED` or `SEQUENCE:2`, written before `SUMMARY`. */
+  readonly properties?: readonly string[];
   readonly summary: string;
   /** Raw UTC date-time form, for example `20260321T100000Z`. */
   readonly start: string;
@@ -52,6 +58,7 @@ export const timedEvent = ({
   start,
   end,
   location,
+  properties = [],
 }: TimedEventOptions): string =>
   [
     'BEGIN:VEVENT',
@@ -60,6 +67,7 @@ export const timedEvent = ({
     `DTSTART:${start}`,
     ...(end === undefined ? [] : [`DTEND:${end}`]),
     ...(location === undefined ? [] : [`LOCATION:${location}`]),
+    ...properties,
     `SUMMARY:${summary}`,
     'END:VEVENT',
   ].join(CRLF);

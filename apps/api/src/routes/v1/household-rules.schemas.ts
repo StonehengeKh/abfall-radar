@@ -35,12 +35,21 @@ export const WasteTypeSchema = z.enum([
   'small_electronics',
 ]);
 
-export const WeekParityRuleSchema = z.object({ even: WasteTypeSchema, odd: WasteTypeSchema }).meta({
-  id: 'WeekParityRule',
-  description:
-    'Which bin the operator empties in an even ISO calendar week and which in an odd one. Stated as data because it is a municipal rule, not a property of waste collection.',
-  examples: [{ even: 'bio', odd: 'residual' }],
-});
+/**
+ * The bins a household rule may name. A client turns a calculated day into a curbside instruction, so a rule naming a
+ * category accepted only at a drop-off would tell a household to put it outside. Narrower than `WasteTypeSchema` on
+ * purpose; the frozen AR-009 schema names the full vocabulary and still accepts every value this one does.
+ */
+export const HouseholdBinSchema = WasteTypeSchema.extract(['residual', 'bio']);
+
+export const WeekParityRuleSchema = z
+  .object({ even: HouseholdBinSchema, odd: HouseholdBinSchema })
+  .meta({
+    id: 'WeekParityRule',
+    description:
+      'Which bin the operator empties in an even ISO calendar week and which in an odd one. Stated as data because it is a municipal rule, not a property of waste collection. Only `residual` and `bio`: a calculated day is a curbside instruction, so no other category may be named.',
+    examples: [{ even: 'bio', odd: 'residual' }],
+  });
 
 export const CollectionDateReplacementSchema = z
   .object({
@@ -99,25 +108,87 @@ export const HouseholdRuleSourceSchema = z
       'Where the rules were transcribed from. `replacementsSourceUrl` is the document carrying the holiday table — for Koblenz an image, which is why this is a maintained transcription rather than an extraction.',
   });
 
-export const HouseholdRulesSchema = z
+export const DateRangeSchema = z.object({ from: z.iso.date(), to: z.iso.date() }).meta({
+  id: 'DateRange',
+  description: 'An inclusive run of calendar dates. `from` is never after `to`.',
+});
+
+export const HouseholdRuleEditionSchema = z
   .object({
-    providerId: z.string().min(1),
-    cityId: z.string().min(1),
-    coverage: z.object({ from: z.iso.date(), to: z.iso.date() }),
+    editionId: z.string().min(1),
+    weekYear: z.number().int(),
+    coverage: DateRangeSchema,
+    replacementAuthority: DateRangeSchema,
     parity: WeekParityRuleSchema,
     replacements: z.array(CollectionDateReplacementSchema),
     source: HouseholdRuleSourceSchema,
     revision: z.string().min(1),
-    checkedAt: z.iso.datetime(),
     announcementsReviewedThrough: z.iso.date(),
     checks: HouseholdRuleChecksSchema,
     verification: RuleVerificationSchema,
   })
   .meta({
+    id: 'HouseholdRuleEdition',
+    description: [
+      'The rules the operator published for one **ISO week-year**, with their own source, coverage and verification.',
+      '`weekYear` is the ISO week-year the parity governs, **not** the calendar year. A nominal collection date selects its edition by the ISO week-year of that date, which is how a date in the final week of December can still be governed by the outgoing year: 2027-01-01 lies in ISO 2026-W53. Selecting by calendar year would apply the next edition a week early.',
+      'Editions are verified independently. A newly published year says nothing about the year before it, and must never cause its dates to be withheld.',
+      "A replacement published in one edition may move a nominal date governed by another — operators publish the New Year row in the arriving year's table. A client therefore looks replacements up across every edition by nominal date, and still applies at most one per nominal date.",
+      '`replacementAuthority` is which nominal dates this edition’s **table** accounts for, and it is not `coverage`. `coverage` is the period the parity rule governs; this is the period the holiday table is a complete statement for. Inside it, a nominal date with no row is one the operator collects normally. Outside it, the same absence means nothing at all, and a client must withhold the date rather than present an assumed collection — which is exactly what the week straddling New Year requires, because the outgoing edition governs its bins while the arriving edition’s table is the only document that says whether they move.',
+      'Two editions may both be authoritative for the same days where published tables overlap. They are then required to agree; a disagreement withholds the date.',
+    ].join('\n\n'),
+  });
+
+/**
+ * The fields a client built before editions reads, carried alongside them.
+ *
+ * AR-009 clients are **installed software**. An extension already on somebody's machine reads this
+ * response, and it requires a single `coverage`, `parity`, `replacements`, `source`, `revision`,
+ * `announcementsReviewedThrough`, `checks` and `verification` at the top level. Replacing those with
+ * `editions` would leave every installed copy unable to parse a response it still asks for — its
+ * household dates and reminders would disappear while its stored weekday sat there looking fine.
+ *
+ * So v1 keeps them, projected from exactly **one** edition and never from a blend of several. A
+ * blended parity rule is not a thing that exists: the operator inverted it between 2026 and 2027, and
+ * an averaged `verification` would let one year speak for another. The projected edition is the one
+ * governing the day the response was built, and `coverage` is narrowed to what that edition alone can
+ * justify — the period its parity rule governs **and** its own table accounts for. A legacy client
+ * therefore calculates correct dates inside that window and reports limited coverage past it, which is
+ * exactly what it did before the second edition existed.
+ *
+ * They are optional for one case only: no edition being safely projectable at all. Saying nothing is
+ * then the honest answer, and a legacy client treats the response as unusable rather than calculating
+ * from a window nothing supports.
+ *
+ * **Deprecated.** New clients read `editions` and must ignore these; reading both is how the two
+ * representations drift apart.
+ */
+const legacyProjection = {
+  coverage: DateRangeSchema.optional(),
+  parity: WeekParityRuleSchema.optional(),
+  replacements: z.array(CollectionDateReplacementSchema).optional(),
+  source: HouseholdRuleSourceSchema.optional(),
+  revision: z.string().min(1).optional(),
+  announcementsReviewedThrough: z.iso.date().optional(),
+  checks: HouseholdRuleChecksSchema.optional(),
+  verification: RuleVerificationSchema.optional(),
+};
+
+export const HouseholdRulesSchema = z
+  .object({
+    providerId: z.string().min(1),
+    cityId: z.string().min(1),
+    editions: z.array(HouseholdRuleEditionSchema).min(1),
+    checkedAt: z.iso.datetime(),
+    ...legacyProjection,
+  })
+  .meta({
     id: 'HouseholdRules',
     description: [
-      'The municipal rules a client calculates household collections from, for one provider and one period.',
-      '`coverage` is a hard boundary: the operator publishes holiday replacements one year at a time, so beyond `coverage.to` nothing is known about whether a week is moved. A client must report limited coverage there rather than extending the parity rule.',
+      'The municipal rules a client calculates household collections from, as one edition per published ISO week-year.',
+      'Each edition carries its own `coverage`, which is a hard boundary: the operator publishes holiday replacements one year at a time, so beyond the covered period nothing is known about whether a week is moved. A client reports limited coverage there rather than extending a parity rule — the rule is stated per year and can be inverted between years.',
+      'There is deliberately no schedule-wide parity, coverage or verification. A single verdict across every edition would let a newly published year speak for the one a household is living in.',
+      '`coverage`, `parity`, `replacements`, `source`, `revision`, `announcementsReviewedThrough`, `checks` and `verification` appear at the top level **only for clients built before editions existed**, and are deprecated. They project one single edition — the one governing the day the response was built — with its coverage narrowed to the period that edition’s own parity rule and own table both support, so a legacy client calculates correct dates and reports limited coverage beyond them. They are never a blend of several editions, and a client that understands `editions` must ignore them.',
     ].join('\n\n'),
   });
 

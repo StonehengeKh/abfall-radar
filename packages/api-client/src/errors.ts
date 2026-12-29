@@ -38,6 +38,7 @@ export const DEFAULT_TIMEOUT_MS = 8000;
 export const TimeoutMsSchema = z.number().int().positive();
 
 export const ProblemFailureSchema = z.strictObject({
+  retryAfterMs: z.number().int().nonnegative().optional(),
   kind: z.literal('problem'),
   operation: OperationSchema,
   status: z.number().int(),
@@ -64,6 +65,7 @@ export const CancelledFailureSchema = z.strictObject({
 });
 
 export const InvalidResponseFailureSchema = z.strictObject({
+  retryAfterMs: z.number().int().nonnegative().optional(),
   kind: z.literal('invalid_response'),
   operation: OperationSchema,
   status: z.number().int(),

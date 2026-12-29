@@ -124,9 +124,10 @@ describe('GET collection-events', () => {
           timeZone: 'Europe/Berlin',
         },
         validFrom: '2026-01-01',
-        validTo: '2026-12-31',
+        validTo: '2027-12-31',
         freshness: 'fresh',
         range: { from: '2026-01-01', to: '2026-12-31' },
+        periods: [{ from: '2026-01-01', to: '2026-12-31', state: 'fresh' }],
       });
       expect(body.meta.retrievedAt).toEqual(expect.any(String));
     });
@@ -443,10 +444,11 @@ describe('GET collection-events', () => {
     it('accepts a range of exactly 366 days', async () => {
       const response = await app.inject({
         method: 'GET',
-        url: `${EVENTS}?from=2026-01-01&to=2027-01-01`,
+        url: `${EVENTS}?from=2027-01-01&to=2028-01-01`,
       });
 
-      // Inside the transport limit, so it is rejected on coverage instead, not on validation.
+      // Inside the transport limit, so it is rejected on coverage instead, not on validation: the last
+      // published edition ends on 2027-12-31.
       expect(response.statusCode).toBe(422);
     });
 
@@ -509,18 +511,31 @@ describe('GET collection-events', () => {
     });
 
     it('decides coverage from the declared window, never from an empty result', async () => {
+      // The calendar has collections, just none in April.
       app = await buildTestApp({
-        providerRuntime: { fetch: okFetch(calendar([])).fetch },
+        providerRuntime: { fetch: okFetch().fetch },
       });
+
+      const response = await app.inject({
+        method: 'GET',
+        url: `${EVENTS}?from=2026-04-01&to=2026-04-30`,
+      });
+
+      // Nothing falls in the range, yet the range is covered, so this is an empty 200.
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data).toEqual([]);
+    });
+
+    it('refuses a whole calendar with no entry at all as unusable, rather than as an empty year', async () => {
+      app = await buildTestApp({ providerRuntime: { fetch: okFetch(calendar([])).fetch } });
 
       const response = await app.inject({
         method: 'GET',
         url: `${EVENTS}?from=2026-03-01&to=2026-03-31`,
       });
 
-      // The source contains nothing at all, yet the range is covered, so this is an empty 200.
-      expect(response.statusCode).toBe(200);
-      expect(response.json().data).toEqual([]);
+      expect(response.statusCode).toBe(502);
+      expect(response.json().code).toBe('UPSTREAM_SOURCE_INVALID');
     });
 
     it('returns 502 when the source is retrieved but unusable', async () => {
@@ -652,6 +667,116 @@ describe('GET collection-events', () => {
 
         expect(response.statusCode).toBeGreaterThanOrEqual(400);
         expect(response.json().requestId).toBe(response.headers[REQUEST_ID_HEADER]);
+      }
+    });
+  });
+
+  describe('per-day basis', () => {
+    // The independent closure review of revision 5, finding 4: a collection moved in the new calendar after the old
+    // calendar's reach ended. The two ordinary responses as a whole name different calendars; per day, they name the
+    // same one, which is what lets a client order them.
+    const NEUENDORF =
+      '/api/v1/providers/koblenz-servicebetrieb/service-areas/koblenz-neuendorf/collection-events';
+    const entry = (uid: string, day: string, title: string, sequence: number) =>
+      [
+        'BEGIN:VEVENT',
+        `UID:${uid}`,
+        'DTSTAMP:20260901T000000Z',
+        `DTSTART;VALUE=DATE:${day}`,
+        `SUMMARY:${title}`,
+        'LOCATION:Neuendorf',
+        `SEQUENCE:${sequence}`,
+        'STATUS:CONFIRMED',
+        'END:VEVENT',
+      ].join(CRLF);
+    const ics = (...rows: string[]) =>
+      [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Test//EN',
+        'METHOD:PUBLISH',
+        'X-WR-TIMEZONE:Europe/Berlin',
+        ...rows,
+        'END:VCALENDAR',
+        '',
+      ].join(CRLF);
+
+    it('names, per day, the calendars a request for that day alone consults', async () => {
+      let tick = '2027-01-31T17:00:00Z';
+      let sequence = 1;
+      const fetchImpl: FetchLike = async (input) =>
+        new Response(
+          String(input).includes('2027')
+            ? ics(
+                entry('z', '20270107', 'Altpapier', 1),
+                entry('feb', sequence === 1 ? '20270203' : '20270202', 'Altpapier', sequence),
+              )
+            : ics(entry('y', '20261229', 'Gelber Sack', 1)),
+          { headers: { 'content-type': 'text/calendar' } },
+        );
+
+      app = await buildTestApp({
+        providerRuntime: { fetch: fetchImpl, clock: { now: () => new Date(tick) } },
+      });
+
+      const read = async (from: string, to: string) =>
+        (
+          await app.inject({
+            method: 'GET',
+            url: `${NEUENDORF}?from=${from}&to=${to}&coverage=partial`,
+          })
+        ).json();
+
+      const first = await read('2027-01-31', '2027-05-01');
+      const day = await read('2027-02-03', '2027-02-03');
+
+      tick = '2027-02-01T17:00:00Z';
+      sequence = 2;
+
+      const second = await read('2027-02-01', '2027-05-02');
+      const wider = await read('2027-01-31', '2027-05-02');
+
+      // The old calendar reaches 31 January only: every later day of the first answer depends on calendar-2027 alone,
+      // exactly as the second answer's days do.
+      expect(first.meta.editions.map((edition: { id: string }) => edition.id)).toEqual([
+        'calendar-2026',
+        'calendar-2027',
+      ]);
+      expect(first.meta.basis).toEqual([
+        { from: '2027-01-31', to: '2027-01-31', editions: ['calendar-2026', 'calendar-2027'] },
+        { from: '2027-02-01', to: '2027-05-01', editions: ['calendar-2027'] },
+      ]);
+      expect(day.meta.basis).toEqual([
+        { from: '2027-02-03', to: '2027-02-03', editions: ['calendar-2027'] },
+      ]);
+      expect(second.meta.editions.map((edition: { id: string }) => edition.id)).toEqual([
+        'calendar-2027',
+      ]);
+      expect(second.meta.basis).toEqual([
+        { from: '2027-02-01', to: '2027-05-02', editions: ['calendar-2027'] },
+      ]);
+      expect(wider.meta.basis).toEqual([
+        { from: '2027-01-31', to: '2027-01-31', editions: ['calendar-2026', 'calendar-2027'] },
+        { from: '2027-02-01', to: '2027-05-02', editions: ['calendar-2027'] },
+      ]);
+      expect(second.data.map((event: { date: string }) => event.date)).toEqual(['2027-02-02']);
+    });
+
+    it('partitions the range in order, every id naming one of meta.editions', async () => {
+      app = await buildTestApp({ providerRuntime: { fetch: okFetch().fetch } });
+
+      const response = await app.inject({
+        method: 'GET',
+        url: `${EVENTS}?from=2026-11-20&to=2026-12-10&coverage=partial`,
+      });
+      const meta = response.json().meta;
+      const ids = meta.editions.map((edition: { id: string }) => edition.id);
+
+      expect(response.statusCode).toBe(200);
+      expect(meta.basis.at(0).from).toBe('2026-11-20');
+      expect(meta.basis.at(-1).to).toBe('2026-12-10');
+      for (const run of meta.basis) {
+        expect(run.editions.every((id: string) => ids.includes(id))).toBe(true);
       }
     });
   });

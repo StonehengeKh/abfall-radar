@@ -1,289 +1,192 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
-import { toCacheKey } from './schedule-cache';
+import { OFFICIAL_AREA_ID, OFFICIAL_PROVIDER_ID, schedule } from '@/src/test/fixtures';
+import { answerOf } from '@/src/test/schedule-store';
+import { toCacheKey } from './cache-key';
+import { join, type Knowledge, observe } from './schedule-knowledge';
 import {
-  clearScheduleInvalidation,
-  isScheduleInvalidated,
-  MAX_TOMBSTONES,
-  markScheduleInvalidated,
-  scheduleInvalidationToken,
+  emptyGuard,
+  FOLDED_WRITER,
+  type Guard,
+  guardKeyOf,
+  MAX_GUARD_COMPONENTS,
+  readGuard,
+  UNREADABLE_GUARD,
+  withComponent,
+  writeGuard,
 } from './schedule-tombstone';
 
 /**
- * Invalidation as a state that survives, rather than as a deletion that may not have happened.
+ * The guard item's own format (revision 6): what it accepts from storage, how it is written and removed, and how its
+ * components stay bounded. What a guard *means* — a withdrawal identity that voids every record without its barrier, and
+ * components that are joined into the record — is decided by the schedule store and tested there
+ * (`schedule-cache.test.ts`), across failures (`closure-v5.test.ts`) and end to end (`reconciliation.test.ts`).
  *
- * A tombstone is written independently of the physical eviction, so an entry whose removal was refused is still
- * unusable — and stays unusable after a worker restart, which for a Manifest V3 service worker is minutes away.
+ * Replaces the revision 5 suite for the whole-map marker record (`readMarkers`, `writeMarkers`, `isWithdrawal`); the
+ * mapping of each of its cases is recorded in the revision 6 report.
  */
 
 const ORIGIN = 'http://127.0.0.1:3000';
+const PARTS = { origin: ORIGIN, providerId: OFFICIAL_PROVIDER_ID, serviceAreaId: OFFICIAL_AREA_ID };
+const ITEM = `schedule-tombstones:${toCacheKey(PARTS)}`;
+const NOW = new Date('2026-03-01T09:00:00.000Z');
 
-const AREA = {
-  origin: ORIGIN,
-  providerId: 'koblenz-servicebetrieb',
-  serviceAreaId: 'koblenz-stadtmitte',
-} as const;
+const KNOWLEDGE: Knowledge = observe(answerOf(schedule()), NOW);
 
-const OTHER_AREA = { ...AREA, serviceAreaId: 'koblenz-oberwerth' } as const;
+const everything = (): boolean => true;
 
-const NOW = new Date('2026-03-09T18:00:00.000Z');
+const written = (guard: Partial<Guard> = {}): Guard => ({ ...emptyGuard(PARTS), ...guard });
 
-const storedTombstones = async (): Promise<Record<string, unknown>> => {
-  const raw = (await fakeBrowser.storage.local.get('schedule-tombstones'))['schedule-tombstones'] as
-    | Record<string, unknown>
-    | undefined;
+const raw = (value: unknown) => fakeBrowser.storage.local.set({ [ITEM]: value });
 
-  return raw ?? {};
-};
+const fold = (components: readonly Knowledge[]): Knowledge | undefined =>
+  components.reduce<Knowledge | undefined>((known, next) => join(known, next), undefined);
 
-describe('a withdrawn area', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+afterEach(() => {
+  vi.restoreAllMocks();
+  fakeBrowser.reset();
+});
+
+describe('readGuard', () => {
+  it('reads nothing when nothing was recorded', async () => {
+    expect(await readGuard(PARTS, everything)).toBeUndefined();
   });
 
-  it('is reported as invalidated once marked', async () => {
-    await markScheduleInvalidated(AREA, NOW);
+  it('reads back a withdrawal and a component as written', async () => {
+    const guard = written({
+      withdrawal: { id: 'withdrawal-1' },
+      components: [{ writer: 'worker-a', knowledge: KNOWLEDGE }],
+    });
 
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(true);
+    await writeGuard(PARTS, guard);
+
+    expect(await readGuard(PARTS, everything)).toEqual(guard);
   });
 
-  it('is not reported before anything marked it', async () => {
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(false);
+  it('is one item per area, so another area or another origin reads nothing', async () => {
+    await writeGuard(PARTS, written({ withdrawal: { id: 'withdrawal-1' } }));
+
+    expect(Object.keys(await fakeBrowser.storage.local.get(null))).toEqual([ITEM]);
+    expect(guardKeyOf(PARTS)).toBe(`local:${ITEM}`);
+    expect(
+      await readGuard({ ...PARTS, serviceAreaId: 'koblenz-oberwerth' }, everything),
+    ).toBeUndefined();
+    expect(
+      await readGuard({ ...PARTS, origin: 'https://api.example.test' }, everything),
+    ).toBeUndefined();
   });
 
-  it('says nothing about another area of the same provider', async () => {
-    // The whole point of keying by area: one withdrawal must not withhold every other schedule.
-    await markScheduleInvalidated(AREA, NOW);
+  /**
+   * A guard is only ever written to protect. One that is present and cannot be trusted is therefore read as the
+   * strongest thing a guard can say — a withdrawal — never as nothing (closure review of revision 5, findings 1–3).
+   */
+  it.each([
+    [
+      'contradicts the identity it is filed under',
+      { ...written(), serviceAreaId: 'somewhere-else' },
+    ],
+    ['names a member the schema does not', { ...written(), reason: 'unpersisted' }],
+    ['is of an unknown version', { ...written(), version: 2 }],
+    ['is not an object at all', 'corrupt'],
+    [
+      'holds more components than its bound',
+      written({
+        components: Array.from({ length: MAX_GUARD_COMPONENTS + 1 }, (_unused, index) => ({
+          writer: `worker-${index}`,
+          knowledge: KNOWLEDGE,
+        })),
+      }),
+    ],
+    [
+      'holds a component that is not knowledge',
+      { ...written(), components: [{ writer: 'a', knowledge: {} }] },
+    ],
+  ])('reads a guard that %s as a withdrawal', async (_case, value) => {
+    await raw(value);
 
-    expect(await isScheduleInvalidated(OTHER_AREA, NOW)).toBe(false);
-  });
-
-  it('says nothing under a different configured origin', async () => {
-    // A withdrawal learned from one API cannot withhold data retrieved from another.
-    await markScheduleInvalidated(AREA, NOW);
-
-    expect(await isScheduleInvalidated({ ...AREA, origin: 'https://api.example.test' }, NOW)).toBe(
-      false,
+    expect(await readGuard(PARTS, everything)).toEqual(
+      written({ withdrawal: { id: UNREADABLE_GUARD } }),
     );
   });
 
-  it('records the identity in the record as well as in its key', async () => {
-    await markScheduleInvalidated(AREA, NOW);
+  it('reads a guard whose component the store refuses as a withdrawal, and one it accepts as written', async () => {
+    const guard = written({ components: [{ writer: 'worker-a', knowledge: KNOWLEDGE }] });
 
-    expect(await storedTombstones()).toEqual({
-      [toCacheKey(AREA)]: {
-        origin: ORIGIN,
-        providerId: AREA.providerId,
-        serviceAreaId: AREA.serviceAreaId,
-        invalidatedAt: NOW.toISOString(),
-        // The first withdrawal of this key, so the sequence starts at one.
-        token: 1,
-      },
-    });
+    await writeGuard(PARTS, guard);
+
+    expect(await readGuard(PARTS, () => false)).toEqual(
+      written({ withdrawal: { id: UNREADABLE_GUARD } }),
+    );
+    expect(await readGuard(PARTS, everything)).toEqual(guard);
   });
 
-  it('is ignored when its record contradicts the key it was filed under', async () => {
-    // Persisted storage is untrusted. A record claiming one area under another's key would otherwise withhold
-    // the wrong area's schedule.
-    await fakeBrowser.storage.local.set({
-      'schedule-tombstones': {
-        [toCacheKey(AREA)]: {
-          origin: ORIGIN,
-          providerId: AREA.providerId,
-          serviceAreaId: OTHER_AREA.serviceAreaId,
-          invalidatedAt: NOW.toISOString(),
-          // Otherwise valid, so the contradiction between the record and its key is the only reason it is refused.
-          token: 1,
-        },
-      },
-    });
+  it('rejects when storage refuses the read, so "unknown" is never read as "nothing recorded"', async () => {
+    vi.spyOn(fakeBrowser.storage.local, 'get').mockRejectedValue(new Error('read refused'));
 
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(false);
-  });
-
-  it('is forgotten once cleared against the token it was recorded under', async () => {
-    await markScheduleInvalidated(AREA, NOW);
-
-    const token = await scheduleInvalidationToken(AREA, NOW);
-
-    expect(token).not.toBeNull();
-    expect(await clearScheduleInvalidation(AREA, NOW, token ?? 0)).toBe('cleared');
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(false);
-    expect(await storedTombstones()).toEqual({});
-  });
-
-  it('leaves other withdrawals in place when one is cleared', async () => {
-    await markScheduleInvalidated(AREA, NOW);
-    await markScheduleInvalidated(OTHER_AREA, NOW);
-
-    const token = (await scheduleInvalidationToken(AREA, NOW)) ?? 0;
-
-    await clearScheduleInvalidation(AREA, NOW, token);
-
-    expect(await isScheduleInvalidated(OTHER_AREA, NOW)).toBe(true);
+    await expect(readGuard(PARTS, everything)).rejects.toThrow();
   });
 });
 
-/**
- * Removal is a **compare-and-clear**, so a newer withdrawal is never the one forgotten.
- *
- * A replacement establishes that it started after a particular invalidation, then goes away to write its entry. It
- * cannot know whether another invalidation happened in the meantime, because a storage round trip separates the
- * two — and an unconditional delete removed whatever record it found, including one written moments earlier by a
- * withdrawal it knew nothing about.
- */
-describe('clearing a withdrawal by token', () => {
-  it('refuses when a newer invalidation has replaced the record', async () => {
-    await markScheduleInvalidated(AREA, NOW);
+describe('writeGuard', () => {
+  it('removes the item when the guard says nothing, rather than keeping an empty one', async () => {
+    await writeGuard(PARTS, written({ withdrawal: { id: 'withdrawal-1' } }));
+    await writeGuard(PARTS, written());
 
-    const observed = (await scheduleInvalidationToken(AREA, NOW)) ?? 0;
+    expect(await fakeBrowser.storage.local.get(null)).toEqual({});
 
-    // A second withdrawal, which the holder of `observed` knows nothing about.
-    await markScheduleInvalidated(AREA, NOW);
+    await writeGuard(PARTS, written({ withdrawal: { id: 'withdrawal-1' } }));
+    await writeGuard(PARTS, undefined);
 
-    expect(await clearScheduleInvalidation(AREA, NOW, observed)).toBe('superseded');
-    // The newer withdrawal stands.
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(true);
+    expect(await fakeBrowser.storage.local.get(null)).toEqual({});
   });
 
-  it('issues a strictly newer token for every invalidation', async () => {
-    await markScheduleInvalidated(AREA, NOW);
+  it('rejects when storage refuses the write or the removal', async () => {
+    vi.spyOn(fakeBrowser.storage.local, 'set').mockRejectedValue(new Error('write refused'));
+    vi.spyOn(fakeBrowser.storage.local, 'remove').mockRejectedValue(new Error('write refused'));
 
-    const first = (await scheduleInvalidationToken(AREA, NOW)) ?? 0;
-
-    await markScheduleInvalidated(AREA, NOW);
-
-    const second = (await scheduleInvalidationToken(AREA, NOW)) ?? 0;
-
-    expect(second).toBeGreaterThan(first);
-  });
-
-  it('derives the token from what is on disk, so it survives a restart', async () => {
-    /**
-     * The reason the token is not the worker's generation counter. A worker's counter starts again at zero, so a
-     * record written by a previous worker would carry a number the new one could never produce — and its withdrawal
-     * could never be lifted at all. Reading the stored value is what keeps the sequence going.
-     */
-    await markScheduleInvalidated(AREA, NOW);
-    await markScheduleInvalidated(AREA, NOW);
-    await markScheduleInvalidated(AREA, NOW);
-
-    // A fresh worker knows nothing of the previous ones, and still continues the sequence.
-    expect(await scheduleInvalidationToken(AREA, NOW)).toBe(3);
-  });
-
-  it('reports an absent record rather than failing', async () => {
-    // The ordinary uninvalidated case: nothing to forget is the outcome the caller wanted.
-    expect(await clearScheduleInvalidation(AREA, NOW, 1)).toBe('absent');
-  });
-
-  it('answers with no token when nothing is recorded', async () => {
-    expect(await scheduleInvalidationToken(AREA, NOW)).toBeNull();
-  });
-
-  it('leaves an unrelated area’s token untouched', async () => {
-    await markScheduleInvalidated(AREA, NOW);
-    await markScheduleInvalidated(OTHER_AREA, NOW);
-
-    const mine = (await scheduleInvalidationToken(AREA, NOW)) ?? 0;
-
-    await clearScheduleInvalidation(AREA, NOW, mine);
-
-    expect(await scheduleInvalidationToken(OTHER_AREA, NOW)).not.toBeNull();
+    await expect(writeGuard(PARTS, written({ withdrawal: { id: 'w' } }))).rejects.toThrow();
+    await expect(writeGuard(PARTS, written())).rejects.toThrow();
   });
 });
 
-describe('the bounds on the tombstone store', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+describe('withComponent', () => {
+  it('replaces the writer’s own component and keeps every other writer’s', () => {
+    const later = observe(answerOf(schedule({ retrievedAt: '2026-03-01T08:30:00.000Z' })), NOW);
+    const guard = withComponent(
+      withComponent(written(), 'worker-a', KNOWLEDGE, fold),
+      'worker-b',
+      KNOWLEDGE,
+      fold,
+    );
+
+    expect(withComponent(guard, 'worker-a', later, fold).components).toEqual([
+      { writer: 'worker-b', knowledge: KNOWLEDGE },
+      { writer: 'worker-a', knowledge: later },
+    ]);
   });
 
-  it('drops a withdrawal older than the retention window', async () => {
-    // Past the window the cache entry it guarded cannot be restored anyway, so the record has nothing left to do.
-    await markScheduleInvalidated(AREA, new Date('2026-03-01T18:00:00.000Z'));
-
-    const wellAfter = new Date('2026-03-20T18:00:00.000Z');
-
-    expect(await isScheduleInvalidated(AREA, wellAfter)).toBe(false);
+  it('keeps a withdrawal it is given', () => {
+    expect(
+      withComponent(written({ withdrawal: { id: 'withdrawal-1' } }), 'worker-a', KNOWLEDGE, fold)
+        .withdrawal,
+    ).toEqual({ id: 'withdrawal-1' });
   });
 
-  it('keeps a withdrawal inside the retention window', async () => {
-    await markScheduleInvalidated(AREA, new Date('2026-03-05T18:00:00.000Z'));
+  it(`never grows past ${MAX_GUARD_COMPONENTS} components: one more folds them all into one nobody owns`, () => {
+    let guard = written();
 
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(true);
-  });
-
-  it('drops a withdrawal stamped in the future', async () => {
-    // Untrustworthy in both directions, and kept for ever if it were tolerated.
-    await markScheduleInvalidated(AREA, new Date('2026-04-01T18:00:00.000Z'));
-
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(false);
-  });
-
-  it('never grows past its cap, keeping the newest withdrawals', async () => {
-    /**
-     * Without a bound this store is only ever appended to: every area a person tries and loses accumulates for
-     * ever. The oldest go first, because their entries are closest to leaving the retention window anyway.
-     */
-    for (let index = 0; index <= MAX_TOMBSTONES; index += 1) {
-      await markScheduleInvalidated(
-        { ...AREA, serviceAreaId: `area-${index}` },
-        new Date(NOW.getTime() + index * 1000),
-      );
+    for (let index = 0; index < MAX_GUARD_COMPONENTS; index += 1) {
+      guard = withComponent(guard, `worker-${index}`, KNOWLEDGE, fold);
     }
 
-    const stored = await storedTombstones();
+    expect(guard.components).toHaveLength(MAX_GUARD_COMPONENTS);
 
-    expect(Object.keys(stored)).toHaveLength(MAX_TOMBSTONES);
-    // The very first one was dropped; the last one survived.
-    expect(await isScheduleInvalidated({ ...AREA, serviceAreaId: 'area-0' }, NOW)).toBe(false);
-    expect(
-      await isScheduleInvalidated(
-        { ...AREA, serviceAreaId: `area-${MAX_TOMBSTONES}` },
-        new Date(NOW.getTime() + MAX_TOMBSTONES * 1000),
-      ),
-    ).toBe(true);
-  });
-});
+    const folded = withComponent(guard, 'worker-last', KNOWLEDGE, (components) => {
+      expect(components).toHaveLength(MAX_GUARD_COMPONENTS + 1);
 
-describe('a tombstone store that cannot be read', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
+      return fold(components);
+    });
 
-  it('fails closed, reporting the area as withdrawn', async () => {
-    /**
-     * The safe direction. Withholding an offline restore costs a person a cached schedule until the network
-     * answers; the other direction presents a calendar the operator has stopped publishing as current official
-     * data, which is the failure this whole mechanism exists to prevent.
-     */
-    vi.spyOn(fakeBrowser.storage.local, 'get').mockRejectedValue(new Error('storage unavailable'));
-
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(true);
-  });
-});
-
-describe('a tombstone that cannot be written', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('rejects, so the caller can carry on deliberately rather than silently', async () => {
-    vi.spyOn(fakeBrowser.storage.local, 'set').mockRejectedValue(new Error('storage unavailable'));
-
-    await expect(markScheduleInvalidated(AREA, NOW)).rejects.toThrow();
-  });
-
-  it('does not poison the queue for later operations', async () => {
-    const failing = vi
-      .spyOn(fakeBrowser.storage.local, 'set')
-      .mockRejectedValue(new Error('storage unavailable'));
-
-    await expect(markScheduleInvalidated(AREA, NOW)).rejects.toThrow();
-
-    failing.mockRestore();
-
-    await expect(markScheduleInvalidated(AREA, NOW)).resolves.toBeUndefined();
-    expect(await isScheduleInvalidated(AREA, NOW)).toBe(true);
+    expect(folded.components).toEqual([{ writer: FOLDED_WRITER, knowledge: fold([KNOWLEDGE]) }]);
   });
 });

@@ -20,10 +20,11 @@ import { useHouseholdSchedule } from './use-household-schedule';
 
 const SELECTION = { providerId: 'koblenz-servicebetrieb', serviceAreaId: 'koblenz-neuendorf' };
 
-const RULES: HouseholdRules = {
-  providerId: 'koblenz-servicebetrieb',
-  cityId: 'koblenz',
+const EDITION = {
+  editionId: 'koblenz-2026',
+  weekYear: 2026,
   coverage: { from: '2026-01-01', to: '2026-12-26' },
+  replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
   parity: { even: 'bio', odd: 'residual' },
   replacements: [{ nominalDate: '2026-03-30', actualDate: '2026-03-28', reason: 'Karfreitag' }],
   source: {
@@ -35,10 +36,16 @@ const RULES: HouseholdRules = {
     timeZone: 'Europe/Berlin',
   },
   revision: '2026.1',
-  checkedAt: '2026-09-23T08:00:00.000Z',
   announcementsReviewedThrough: '2026-09-23',
   checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
   verification: 'verified',
+} as const satisfies HouseholdRules['editions'][number];
+
+const RULES: HouseholdRules = {
+  providerId: 'koblenz-servicebetrieb',
+  cityId: 'koblenz',
+  editions: [EDITION],
+  checkedAt: '2026-09-23T08:00:00.000Z',
 };
 
 /** A store backed by a plain record, so a test states what was remembered rather than mocking storage. */
@@ -49,10 +56,12 @@ const storeWith = (initial: StoredHouseholdSetup | null) => {
     store: {
       read: () => value,
       write: (setup) => {
-        value = { version: 1, ...setup };
+        value = { version: 2, ...setup };
+        return true;
       },
       clear: () => {
         value = null;
+        return true;
       },
     } satisfies HouseholdSetupStore,
     current: () => value,
@@ -80,7 +89,7 @@ const ok = { ok: true as const, data: { data: RULES } };
 
 const render = (
   overrides: Partial<Parameters<typeof useHouseholdSchedule>[0]> = {},
-  store = storeWith(null).store,
+  store: HouseholdSetupStore = storeWith(null).store,
 ) =>
   renderHook(() =>
     useHouseholdSchedule({
@@ -98,7 +107,10 @@ describe('the stored setup', () => {
   });
 
   it('calculates the confirmed household’s collections once the rules arrive', async () => {
-    const { result } = render({}, storeWith({ version: 1, ...SELECTION, weekday: 1 }).store);
+    const { result } = render(
+      {},
+      storeWith({ version: 2, profile: 'both', ...SELECTION, weekday: 1 }).store,
+    );
 
     await waitFor(() => {
       expect(result.current.state.status).toBe('ready');
@@ -124,15 +136,16 @@ describe('the stored setup', () => {
     const { result } = render({}, backing.store);
 
     act(() => {
-      result.current.enable(4);
+      result.current.enable(4, 'both');
     });
 
-    expect(backing.current()).toEqual({ version: 1, ...SELECTION, weekday: 4 });
+    expect(backing.current()).toEqual({ version: 2, profile: 'both', ...SELECTION, weekday: 4 });
   });
 
   it('ignores a setup stored for another district rather than applying it here', () => {
     const elsewhere = storeWith({
-      version: 1,
+      version: 2,
+      profile: 'both',
       providerId: 'koblenz-servicebetrieb',
       serviceAreaId: 'koblenz-stadtmitte',
       weekday: 1,
@@ -144,7 +157,7 @@ describe('the stored setup', () => {
   });
 
   it('forgets the weekday when the bins are switched off', () => {
-    const backing = storeWith({ version: 1, ...SELECTION, weekday: 1 });
+    const backing = storeWith({ version: 2, profile: 'both', ...SELECTION, weekday: 1 });
     const { result } = render({}, backing.store);
 
     act(() => {
@@ -158,7 +171,7 @@ describe('the stored setup', () => {
 
 describe('when the rules cannot be read', () => {
   it('keeps the confirmed weekday and offers a retry', async () => {
-    const backing = storeWith({ version: 1, ...SELECTION, weekday: 1 });
+    const backing = storeWith({ version: 2, profile: 'both', ...SELECTION, weekday: 1 });
     const { result } = render(
       {
         gateway: gatewayWith({
@@ -190,7 +203,7 @@ describe('when the rules cannot be read', () => {
           },
         }).gateway,
       },
-      storeWith({ version: 1, ...SELECTION, weekday: 1 }).store,
+      storeWith({ version: 2, profile: 'both', ...SELECTION, weekday: 1 }).store,
     );
 
     await waitFor(() => {
@@ -205,7 +218,7 @@ describe('when the rules cannot be read', () => {
     });
     const { result } = render(
       { gateway: gateway.gateway },
-      storeWith({ version: 1, ...SELECTION, weekday: 1 }).store,
+      storeWith({ version: 2, profile: 'both', ...SELECTION, weekday: 1 }).store,
     );
 
     await waitFor(() => {
@@ -225,7 +238,7 @@ describe('when the rules cannot be read', () => {
 describe('the stored record', () => {
   it('refuses a record of another version rather than repairing it', () => {
     expect(
-      parseHouseholdSetup(JSON.stringify({ version: 2, ...SELECTION, weekday: 1 })),
+      parseHouseholdSetup(JSON.stringify({ version: 3, ...SELECTION, weekday: 1 })),
     ).toBeNull();
   });
 
@@ -241,7 +254,7 @@ describe('the stored record', () => {
   );
 
   it('matches a setup only against the district it names', () => {
-    const stored: StoredHouseholdSetup = { version: 1, ...SELECTION, weekday: 1 };
+    const stored: StoredHouseholdSetup = { version: 2, profile: 'both', ...SELECTION, weekday: 1 };
 
     expect(setupFor(stored, SELECTION)).toBe(stored);
     expect(setupFor(stored, { ...SELECTION, serviceAreaId: 'koblenz-stadtmitte' })).toBeNull();
@@ -258,12 +271,17 @@ describe('a changed transcription', () => {
   it('is reported as ready so the surface can explain it, and the page withholds the dates', async () => {
     const changed: HouseholdRules = {
       ...RULES,
-      verification: 'changed',
-      checks: { ...RULES.checks, table: 'changed' },
+      editions: [
+        {
+          ...EDITION,
+          verification: 'changed',
+          checks: { ...EDITION.checks, table: 'changed' },
+        },
+      ],
     };
     const { result } = render(
       { gateway: gatewayWith({ ok: true, data: { data: changed } }).gateway },
-      storeWith({ version: 1, ...SELECTION, weekday: 1 }).store,
+      storeWith({ version: 2, profile: 'both', ...SELECTION, weekday: 1 }).store,
     );
 
     await waitFor(() => {
@@ -277,7 +295,16 @@ describe('a changed transcription', () => {
      */
     const state = result.current.state;
 
-    expect(state.status === 'ready' && state.rules.verification).toBe('changed');
+    /*
+     * The verdict now travels on the calculation rather than the rule set, because a rule set can hold
+     * one sound edition beside one that changed. What a surface reads is the verdict for the range it
+     * asked about, and the period the calculation refused to speak for.
+     */
+    expect(state.status === 'ready' && state.schedule.verification).toBe('changed');
+    expect(state.status === 'ready' && state.schedule.collections).toEqual([]);
+    expect(
+      state.status === 'ready' && state.schedule.withheld.map((period) => period.reason),
+    ).toEqual(['source_changed']);
   });
 });
 
@@ -292,7 +319,7 @@ describe('the gateway', () => {
       },
     } as unknown as ScheduleGateway;
 
-    render({ gateway }, storeWith({ version: 1, ...SELECTION, weekday: 1 }).store);
+    render({ gateway }, storeWith({ version: 2, profile: 'both', ...SELECTION, weekday: 1 }).store);
 
     await waitFor(() => {
       expect(asked).toEqual(['koblenz-servicebetrieb']);
@@ -307,5 +334,46 @@ describe('the gateway', () => {
     await vi.waitFor(() => {
       expect(gateway.calls()).toBe(0);
     });
+  });
+});
+
+describe('household answers', () => {
+  it.each([
+    [1, 'both'],
+    [1, undefined],
+    [2, 'unsupported'],
+    [2, true],
+    [2, null],
+  ])('keeps the weekday but withholds on version %i with profile %s', (version, profile) => {
+    const parsed = parseHouseholdSetup(
+      JSON.stringify({ ...SELECTION, version, profile, weekday: 1 }),
+    );
+    expect(parsed).toEqual({ ...SELECTION, version: 2, weekday: 1, profile: null });
+    expect(parseHouseholdSetup(JSON.stringify(parsed))).toEqual(parsed);
+    const { result } = render({}, storeWith(parsed).store);
+    expect(result.current.state).toEqual({ status: 'ineligible', weekday: 1, profile: null });
+  });
+  it.each(['grey', 'unsure'] as const)('does not read rules for %s', (profile) => {
+    const getHouseholdRules = vi.fn();
+    const { result } = render(
+      { gateway: { ...gatewayWith(ok).gateway, getHouseholdRules } },
+      storeWith({ ...SELECTION, weekday: 1, version: 2, profile }).store,
+    );
+    expect(result.current.state.status).toBe('ineligible');
+    expect(getHouseholdRules).not.toHaveBeenCalled();
+  });
+  it('a failed write grants nothing and failed removal withholds for this visit', () => {
+    const stored = storeWith({ ...SELECTION, weekday: 1, version: 2, profile: 'both' });
+    const { result, rerender } = render(
+      {},
+      { ...stored.store, write: () => false, clear: () => false },
+    );
+    act(() => result.current.disable());
+    rerender();
+    expect(result.current.storageError).toBe(true);
+    expect(result.current.state.status).toBe('off');
+    act(() => result.current.enable(1, 'both'));
+    expect(result.current.storageError).toBe(true);
+    expect(result.current.state.status).toBe('off');
   });
 });

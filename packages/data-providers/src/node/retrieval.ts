@@ -73,7 +73,7 @@ const isAcceptedContentType = (response: Response, manifest: CollectionSourceMan
  * memory before a length check would have run. A declared `content-length` over the limit
  * short-circuits before a single chunk is read.
  */
-const readBoundedText = async (response: Response): Promise<string> => {
+export const readBoundedText = async (response: Response): Promise<string> => {
   const declared = response.headers.get('content-length');
 
   if (declared !== null) {
@@ -133,7 +133,8 @@ const followAndRead = async (
   manifest: CollectionSourceManifest,
   fetchImpl: FetchLike,
   signal: AbortSignal,
-): Promise<string> => {
+  conditional: boolean,
+): Promise<string | null> => {
   let target = new URL(manifest.calendarUrl);
 
   assertApprovedOrigin(target, manifest.origin);
@@ -173,6 +174,17 @@ const followAndRead = async (
 
       assertApprovedOrigin(next, manifest.origin);
 
+      /*
+       * The approved address is a path, not only an origin. One operator serves every edition of every area
+       * from the same host, so a redirect that stays on the origin but leaves the path can deliver another
+       * edition's — or another area's — file under this one's name, and a well-formed file for the wrong
+       * calendar is the hardest kind of wrong to notice. The query may change (the operator adds a session
+       * token on the way); the path may not.
+       */
+      if (next.pathname !== new URL(manifest.calendarUrl).pathname) {
+        throw new SourceFailureError('redirect-off-path');
+      }
+
       if (visited.has(next.href)) {
         throw new SourceFailureError('redirect-loop');
       }
@@ -182,7 +194,8 @@ const followAndRead = async (
       continue;
     }
 
-    if (!response.ok) {
+    if (conditional && response.status === 304) return null;
+    if (response.status !== 200) {
       await cancelResponseBody(response);
       throw new SourceFailureError('status-rejected');
     }
@@ -216,20 +229,26 @@ const toFailure = (error: unknown, signal: AbortSignal): SourceFailureError => {
   });
 };
 
-export const retrieveCalendar = async ({
-  manifest,
-  fetch: fetchImpl,
-}: RetrieveCalendarOptions): Promise<string> => {
+export const retrieveRepresentation = async (
+  { manifest, fetch: fetchImpl }: RetrieveCalendarOptions,
+  conditional: boolean,
+): Promise<string | null> => {
   const controller = new AbortController();
   const deadline = setTimeout(() => {
     controller.abort();
   }, RETRIEVAL_DEADLINE_MS);
 
   try {
-    return await followAndRead(manifest, fetchImpl, controller.signal);
+    return await followAndRead(manifest, fetchImpl, controller.signal, conditional);
   } catch (error) {
     throw toFailure(error, controller.signal);
   } finally {
     clearTimeout(deadline);
   }
+};
+
+export const retrieveCalendar = async (options: RetrieveCalendarOptions): Promise<string> => {
+  const body = await retrieveRepresentation(options, false);
+  if (body === null) throw new SourceFailureError('status-rejected');
+  return body;
 };

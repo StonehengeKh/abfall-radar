@@ -33,6 +33,18 @@ export const formatCalendarDate = (locale: Locale, date: IsoDate): string =>
   dateFormatter(locale).format(new Date(`${date}T00:00:00Z`));
 
 /**
+ * An inclusive period of days, as a reader would say it.
+ *
+ * One date when the period is a single day, because "19.12.2026 – 19.12.2026" reads as a range
+ * somebody has to parse before noticing it is one day. The en dash with hair spaces is the same
+ * separator the schedule's own shown-period line uses, so the two read as one interface.
+ */
+export const formatCalendarPeriod = (locale: Locale, from: IsoDate, to: IsoDate): string =>
+  from === to
+    ? formatCalendarDate(locale, from)
+    : `${formatCalendarDate(locale, from)} – ${formatCalendarDate(locale, to)}`;
+
+/**
  * A formatted value that is about to end a sentence, given exactly one full stop.
  *
  * Ukrainian and Russian medium dates carry the year abbreviation's own period — `23 вер. 2026 р.` and

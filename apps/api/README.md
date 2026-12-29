@@ -42,11 +42,17 @@ constructed and prints a message naming the offending variable.
 | Variable | Values | Default |
 | --- | --- | --- |
 | `NODE_ENV` | `development`, `test`, `production` | `development` |
+| `SOURCE_STORAGE` | `local`, `postgres` | local in development, postgres with reader URL, explicit choice required in production |
+| `SOURCE_READ_DATABASE_URL` | server-only read connection in postgres mode | unset |
 | `HOST` | any non-empty host | `127.0.0.1` |
 | `PORT` | integer, 1–65535 | `3000` |
 | `LOG_LEVEL` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` | `info` |
 | `API_DOCS_ENABLED` | `true`, `false` | enabled unless `NODE_ENV=production` |
 | `CORS_ALLOWED_ORIGINS` | comma-separated exact origins | unset — no cross-origin access |
+
+The [storage runbook](../../docs/deployment/source-storage.md) covers migration, manual publication,
+readiness and recovery. The in-memory cache and upstream retrieval descriptions below apply to local
+mode. PostgreSQL mode serves only committed observations and never retrieves sources on a visitor read.
 
 `CORS_ALLOWED_ORIGINS` lists the exact origins a **browser page** may read these responses from, for
 example the deployed website. An entry carrying a path, credentials or an unusable scheme stops the

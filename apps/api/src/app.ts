@@ -1,4 +1,5 @@
 import type { Writable } from 'node:stream';
+
 import {
   serializerCompiler,
   validatorCompiler,
@@ -17,6 +18,8 @@ import {
 import { healthRoutes } from './routes/health';
 import { collectionEventRoutes } from './routes/v1/collection-events';
 import { providerRoutes } from './routes/v1/providers';
+import { openPool } from './sources/postgres';
+import { persistentReader } from './sources/reader';
 
 export const API_V1_PREFIX = '/api/v1';
 
@@ -71,15 +74,34 @@ export const buildApp = async (config: AppConfig, options: BuildAppOptions = {})
   // Before the routes, so a preflight is answered here rather than reaching the not-found handler.
   registerCors(app, config.allowedOrigins);
 
-  // Built once per instance and decorated rather than kept as module state, so each test app owns its
-  // own provider cache and no cached schedule leaks between tests.
-  app.decorate('providerCatalogue', createProviderCatalogue(options.providerRuntime ?? {}));
+  const pool = config.sourceReadUrl === undefined ? undefined : openPool(config.sourceReadUrl);
+  if (pool) {
+    app.addHook('onClose', async () => pool.end());
+    app.addHook('onRequest', async (_request, reply) => {
+      reply.header('Cache-Control', 'no-store');
+    });
+  }
+  const storage = pool
+    ? persistentReader(pool, options.providerRuntime?.clock, config.sourceReadsPerSecond)
+    : undefined;
+  app.decorate(
+    'providerCatalogue',
+    createProviderCatalogue(options.providerRuntime ?? {}, storage),
+  );
 
   if (config.docsEnabled) {
     // Must precede the routes: @fastify/swagger collects schemas through the onRoute hook.
     await registerDocs(app);
   }
 
+  // Operational route, outside the versioned public schedule contract.
+  app.get('/ready', { schema: { hide: true } }, async (_request, reply) => {
+    const state = storage ? await storage.ready() : { ready: true, status: 'local' };
+    return reply
+      .header('Cache-Control', 'no-store')
+      .code(state.ready ? 200 : 503)
+      .send(state);
+  });
   await app.register(healthRoutes);
   await app.register(providerRoutes, { prefix: API_V1_PREFIX });
   await app.register(collectionEventRoutes, { prefix: API_V1_PREFIX });

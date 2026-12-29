@@ -48,9 +48,26 @@ export const serviceAreaCapabilityMatchesContract: AssignableBothWays<
   Schemas['ServiceAreaCollectionEvents']
 > = true;
 
-export const collectionEventListResponseMatchesContract: AssignableBothWays<
-  z.infer<typeof CollectionEventListResponseSchema>,
-  Schemas['CollectionEventListResponse']
+/**
+ * One-directional on purpose: every response the contract can produce is accepted, and the validator is wider in
+ * exactly one place — `meta.basis` is optional here, because a server from before it existed must keep working.
+ * The second assertion pins that widening to `basis` alone, so any other drift still stops compiling.
+ */
+export const collectionEventListResponseAcceptsEveryContractBody: AssignableTo<
+  Schemas['CollectionEventListResponse'],
+  z.infer<typeof CollectionEventListResponseSchema>
+> = true;
+
+type JsonFields<T> = { [K in keyof T]: Exclude<T[K], undefined> };
+type WithoutBasis<Response extends { meta: object }> = Omit<Response, 'meta'> & {
+  // JSON cannot carry an explicit undefined. Normalize Zod's extra
+  // undefined on optional keys without making a required key optional.
+  meta: JsonFields<Omit<Response['meta'], 'basis'>>;
+};
+
+export const collectionEventListResponseMatchesContractBesideBasis: AssignableBothWays<
+  WithoutBasis<z.infer<typeof CollectionEventListResponseSchema>>,
+  WithoutBasis<Schemas['CollectionEventListResponse']>
 > = true;
 
 /**
@@ -98,7 +115,8 @@ export const CONTRACT_COMPATIBILITY_ASSERTIONS = {
   providerListResponseMatchesContract,
   serviceAreaListResponseMatchesContract,
   serviceAreaCapabilityMatchesContract,
-  collectionEventListResponseMatchesContract,
+  collectionEventListResponseAcceptsEveryContractBody,
+  collectionEventListResponseMatchesContractBesideBasis,
   problemDetailsAcceptsEveryContractBody,
   validationProblemIsAccepted,
   collectionEventsNotFoundProblemIsAccepted,

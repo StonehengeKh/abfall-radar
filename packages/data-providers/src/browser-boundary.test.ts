@@ -122,10 +122,16 @@ describe('the package root export', () => {
 describe('the Node-only subpath', () => {
   const graph = walkFrom(resolve(NODE_AREA, 'index.ts'));
 
-  it('is where the calendar parser and node:crypto actually live', () => {
+  it('is where the calendar parser, the HTML parser and node:crypto actually live', () => {
     // The mirror image of the assertions above: proof the guard would catch a leak rather than passing
     // because nothing anywhere imports these.
     expect(graph.bareSpecifiers).toContain('node-ical');
     expect(graph.bareSpecifiers).toContain('node:crypto');
+    /*
+     * `parse5` reads municipal source pages for verification and must never reach a browser bundle.
+     * The root-barrel assertion above is what would catch it; this is the proof that the assertion is
+     * actually guarding something, because the parser is genuinely imported behind this subpath.
+     */
+    expect(graph.bareSpecifiers).toContain('parse5');
   });
 });

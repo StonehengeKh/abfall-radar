@@ -3,8 +3,8 @@ import { notifySettingsChanged } from '@/src/background/settings-broadcast';
 import { describesArea, type ServiceAreaCapabilityEvidence } from '@/src/schedule/capability';
 import {
   type AppSettings,
-  type HouseholdSetup,
   AppSettingsSchema,
+  type HouseholdSetup,
   type PresentationPreferences,
   type ServiceAreaSelection,
   type SettingsDraft,
@@ -214,6 +214,12 @@ export const readSettings = (): Promise<AppSettings> => serializeMutation(readSe
 export const readSettingsState = (): Promise<SettingsReadResult> =>
   serializeMutation(readSettingsStateUnqueued);
 
+/** Submit synchronously inside the settings queue. Never wait here for a cache lock or browser reply. */
+export const decideWithSettings = <T>(
+  decide: (state: SettingsReadResult | null) => T,
+): Promise<T> =>
+  serializeMutation(async () => decide(await readSettingsStateUnqueued().catch(() => null)));
+
 export type SelectionWriteResult =
   | { readonly outcome: 'persisted'; readonly settings: AppSettings }
   /** The area exists, but this provider publishes no calendar for it, so it cannot be chosen. */
@@ -331,7 +337,8 @@ const sameHousehold = (left: HouseholdSetup | null, right: HouseholdSetup | null
     ? left === right
     : left.providerId === right.providerId &&
       left.serviceAreaId === right.serviceAreaId &&
-      left.weekday === right.weekday;
+      left.weekday === right.weekday &&
+      left.profile === right.profile;
 
 /**
  * Persists a complete settings value as **one** logical operation.
@@ -410,6 +417,7 @@ export const persistSettings = async ({
     // The stored presentation preferences are kept as they are now, not as they were when the draft opened.
     const persisted: AppSettings = {
       ...settings,
+      household: sameSelection(settings.household, settings.selection) ? settings.household : null,
       locale: current.locale,
       appearance: current.appearance,
     };
@@ -477,7 +485,12 @@ export const persistSelection = async ({
       return decision;
     }
 
-    const settings = { ...(await readSettingsUnqueued()), selection };
+    const current = await readSettingsUnqueued();
+    const settings = {
+      ...current,
+      selection,
+      household: sameSelection(current.selection, selection) ? current.household : null,
+    };
 
     await writeSettings(settings);
     notifySettingsChanged();
@@ -525,7 +538,7 @@ export const invalidateSelectionIfMatches = async (
       return { outcome: 'superseded', settings: current };
     }
 
-    const settings = { ...current, selection: null };
+    const settings = { ...current, selection: null, household: null };
 
     await writeSettings(settings);
     notifySettingsChanged();

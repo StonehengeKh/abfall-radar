@@ -1,10 +1,18 @@
-import { CollectionLocationSchema, WasteTypeSchema } from '@abfall-radar/domain';
+import {
+  CollectionLocationSchema,
+  compareTimestamps,
+  coverageViolation,
+  eventViolation,
+  HouseholdBinSchema,
+  WasteTypeSchema,
+} from '@abfall-radar/domain';
 import { z } from 'zod';
 import {
   ServiceAreaCapabilityEvidenceSchema,
   ServiceAreaCapabilitySchema,
   SourceWindowSchema,
 } from '@/src/schedule/capability';
+import { UncoveredPeriodSchema } from '@/src/schedule/coverage-periods';
 import { TimeZoneSchema } from '@/src/schedule/time-zone';
 import { WebUrlSchema } from '@/src/schedule/web-url';
 import {
@@ -87,6 +95,7 @@ export const ListServiceAreasRequestSchema = z.strictObject({
 
 export const ListCollectionEventsRequestSchema = z.strictObject({
   kind: z.literal('list_collection_events'),
+  browse: z.literal(true).optional(),
   providerId: identifier(),
   serviceAreaId: identifier(),
   from: z.iso.date(),
@@ -292,8 +301,9 @@ const AllDayTimingSchema = z.strictObject({ kind: z.literal('all_day') });
  * the adapter, where the domain refuses it by throwing — during React rendering, or inside the alarm handler
  * where nobody would see it.
  *
- * Compared as parsed instants rather than as strings, matching the domain exactly: inclusive, so a zero-length
- * window stays representable and the two validators cannot disagree about it.
+ * Compared with the application's one timestamp comparator, at full precision, matching the domain exactly:
+ * inclusive, so a zero-length window stays representable and the two validators cannot disagree about it. Revision 2
+ * compared with `Date.parse`, which truncates below a millisecond and let `.0002Z` → `.0001Z` through.
  */
 const TimeWindowTimingSchema = z
   .strictObject({
@@ -303,10 +313,14 @@ const TimeWindowTimingSchema = z
     /** Rendered with `Intl`, so an unusable zone would throw while formatting the window. */
     timeZone: TimeZoneSchema,
   })
-  .refine(({ startsAt, endsAt }) => Date.parse(endsAt) >= Date.parse(startsAt), {
-    error: 'endsAt must not precede startsAt.',
-    path: ['endsAt'],
-  });
+  .refine(
+    ({ startsAt, endsAt }) => {
+      const order = compareTimestamps(startsAt, endsAt);
+
+      return order.ok && order.order !== 1;
+    },
+    { error: 'endsAt must not precede startsAt.', path: ['endsAt'] },
+  );
 
 const collectionEventBaseShape = {
   id: identifier(),
@@ -344,6 +358,14 @@ export const CollectionEventPayloadSchema = z.discriminatedUnion('collectionMode
 export type CollectionEventPayload = z.infer<typeof CollectionEventPayloadSchema>;
 
 export const ScheduleProvenanceSchema = z.strictObject({
+  publication: z
+    .strictObject({
+      version: z.number().int().positive(),
+      checks: z
+        .array(z.strictObject({ id: z.string().min(1), verifiedAt: z.iso.datetime() }))
+        .min(1),
+    })
+    .optional(),
   providerName: z.string().min(1),
   sourceName: z.string().min(1),
   /**
@@ -370,10 +392,38 @@ export const ScheduleProvenanceSchema = z.strictObject({
   freshness: z.enum(['fresh', 'stale']),
   /** The source's own declaration, never inferred from the events returned. */
   coverage: z.array(WasteTypeSchema),
+  /**
+   * How the source collects each type in `coverage`, exactly once each and in that order.
+   *
+   * Required, including in what is already stored: an entry written before modes were declared cannot show that
+   * its curbside events are of types the source collects at the kerb, so it fails validation and is evicted by the
+   * cache's ordinary pass — settings, area, weekday and notification preferences live elsewhere and are untouched.
+   */
+  collectionModes: z.array(
+    z.strictObject({
+      wasteType: WasteTypeSchema,
+      modes: z
+        .array(z.enum(['curbside', 'mobile_drop_off']))
+        .min(1)
+        .refine((modes) => new Set(modes).size === modes.length, {
+          message: 'A collection mode must be listed once.',
+        }),
+    }),
+  ),
   validity: SourceWindowSchema,
 });
 
 export type ScheduleProvenance = z.infer<typeof ScheduleProvenanceSchema>;
+
+/** Whether the provenance lets an event of this type carry this collection mode. */
+export const declaresCollectionMode = (
+  provenance: Pick<ScheduleProvenance, 'collectionModes'>,
+  wasteType: string,
+  mode: 'curbside' | 'mobile_drop_off',
+): boolean =>
+  provenance.collectionModes.some(
+    (entry) => entry.wasteType === wasteType && entry.modes.includes(mode),
+  );
 
 /**
  * A schedule, with the coverage declaration and the events it accompanies required to agree.
@@ -391,22 +441,98 @@ export const SchedulePayloadSchema = z
   .strictObject({
     events: z.array(CollectionEventPayloadSchema),
     provenance: ScheduleProvenanceSchema,
-    /** The range the API filtered on and served. */
+    /**
+     * The window this schedule is complete for: the range the API served, or — when the API reported some
+     * of the requested days as unread or unpublished — the first run of days it did read.
+     */
     servedRange: SourceWindowSchema,
+    /**
+     * The requested days outside `servedRange`, with what the API said about each. Absent on entries
+     * stored before editions existed, which were always complete for their whole served range.
+     */
+    uncovered: z.array(UncoveredPeriodSchema).optional(),
+    /**
+     * The retrieval of each official calendar this schedule was computed from: what orders two schedules for one
+     * area, calendar by calendar. Required and non-empty: an entry stored without it cannot be ordered against a
+     * newer response and is evicted rather than preferred.
+     */
+    evidence: z
+      .array(z.strictObject({ id: z.string().min(1), retrievedAt: z.iso.datetime() }))
+      .min(1)
+      .refine((evidence) => new Set(evidence.map((entry) => entry.id)).size === evidence.length, {
+        message: 'Each calendar must be named once.',
+      }),
   })
   .superRefine((payload, ctx) => {
-    const declared = new Set(payload.provenance.coverage);
+    const { coverage, collectionModes, timeZone } = payload.provenance;
+    /*
+     * The shared domain rules, the same the API applies before it serializes: the declaration must be ordered,
+     * unique and inside the product's policy, and every event must stay inside both its declaration and that policy
+     * (closure review of revision 2, finding 1). A declaration cannot authorize a curbside hazardous event for itself.
+     */
+    const declaration = coverageViolation(
+      { wasteTypes: coverage, collectionModes },
+      payload.events,
+    );
+
+    if (declaration === 'declaration-shape' || declaration === 'declaration-not-permitted') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['provenance', 'collectionModes'],
+        message:
+          'Every declared waste type must state its collection modes exactly once, in order, within the product policy.',
+      });
+
+      return;
+    }
+
+    const ids = new Set<string>();
 
     payload.events.forEach((event, index) => {
-      if (declared.has(event.wasteType)) {
+      // Stored and delivered payloads carry one record per identity; the transport collapses exact repetitions and
+      // refuses contradictory ones before anything is stored (finding 1b).
+      if (ids.has(event.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['events', index, 'id'],
+          message: 'Two records of one collection.',
+        });
+      }
+
+      ids.add(event.id);
+
+      const single = coverageViolation({ wasteTypes: coverage, collectionModes }, [event]);
+
+      if (single === 'undeclared-type') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['events', index, 'wasteType'],
+          message: 'The event carries a waste type the source does not declare it publishes.',
+        });
+
         return;
       }
 
-      ctx.addIssue({
-        code: 'custom',
-        path: ['events', index, 'wasteType'],
-        message: 'The event carries a waste type the source does not declare it publishes.',
-      });
+      if (single === 'undeclared-mode') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['events', index, 'collectionMode'],
+          message:
+            'The event is collected in a way the source does not declare for its waste type.',
+        });
+
+        return;
+      }
+
+      const violation = eventViolation(event, timeZone);
+
+      if (violation !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['events', index],
+          message: `The event cannot be acted on safely (${violation}).`,
+        });
+      }
     });
   });
 
@@ -461,6 +587,7 @@ export type CollectionEventsPayload = z.infer<typeof CollectionEventsPayloadSche
  * to carry and a fabricated one would match nothing in any server log.
  */
 export const ProblemFailureSchema = z.strictObject({
+  retryAfterMs: z.number().int().nonnegative().optional(),
   kind: z.literal('problem'),
   operation: OperationSchema,
   status: z.number().int(),
@@ -486,9 +613,26 @@ export const CancelledFailureSchema = z.strictObject({
 });
 
 export const InvalidResponseFailureSchema = z.strictObject({
+  retryAfterMs: z.number().int().nonnegative().optional(),
   kind: z.literal('invalid_response'),
   operation: OperationSchema,
   status: z.number().int(),
+});
+
+/**
+ * A valid answer, or a store this worker could not read, left no requested day presentable: every day is disputed,
+ * unreadable, unpublished or unknown (closure review of revision 3, finding D).
+ *
+ * Distinct from `invalid_response`, which says the answer itself could not be used. A popup showed a restored schedule
+ * beside `invalid_response`, so a day the worker had just disputed stayed on screen; this member is answered as **the**
+ * state of the requested range, ahead of anything restored, and names each period with its reason. The periods partition
+ * the requested range in order, so a surface never reads a disputed day as "no collection".
+ */
+export const WithheldFailureSchema = z.strictObject({
+  kind: z.literal('withheld'),
+  storageFailure: z.literal(true).optional(),
+  operation: OperationSchema,
+  periods: z.array(UncoveredPeriodSchema).min(1),
 });
 
 /**
@@ -513,6 +657,7 @@ export const GatewayFailureSchema = z.discriminatedUnion('kind', [
   TimeoutFailureSchema,
   CancelledFailureSchema,
   InvalidResponseFailureSchema,
+  WithheldFailureSchema,
   UnsupportedMessageFailureSchema,
 ]);
 
@@ -546,6 +691,10 @@ export const failureSignature = (failure: GatewayFailure): string => {
       return `cancelled:${failure.operation}`;
     case 'invalid_response':
       return `invalid_response:${failure.operation}:${failure.status}`;
+    case 'withheld':
+      return `withheld:${failure.storageFailure ? 'storage:' : ''}${failure.operation}:${failure.periods
+        .map((period) => `${period.from}/${period.to}/${period.state}`)
+        .join(',')}`;
     case 'unsupported_message':
       return 'unsupported_message';
   }
@@ -572,11 +721,33 @@ export const CitiesResponseSchema = z.union([
  * Validated again here rather than forwarded: the popup calculates collection dates from this, and a
  * malformed replacement or a missing coverage bound would become a date somebody puts a bin out for.
  */
-export const HouseholdRulesSummarySchema = z.strictObject({
-  providerId: identifier(),
-  cityId: identifier(),
-  coverage: z.strictObject({ from: z.iso.date(), to: z.iso.date() }),
-  parity: z.strictObject({ even: WasteTypeSchema, odd: WasteTypeSchema }),
+const HouseholdDateRangeSchema = z
+  .strictObject({ from: z.iso.date(), to: z.iso.date() })
+  .refine((range) => range.from <= range.to, 'a date range must not end before it starts');
+
+export const HouseholdRuleEditionSummarySchema = z.strictObject({
+  editionId: identifier(),
+  /**
+   * The ISO week-year, not the calendar year.
+   *
+   * The popup selects an edition by the ISO week-year of each nominal date, which is the only
+   * selection that keeps the two bins alternating across a 53-week year. Picking by calendar year
+   * would apply an inverted parity a week early.
+   */
+  weekYear: z.number().int(),
+  coverage: HouseholdDateRangeSchema,
+  /**
+   * The nominal dates this edition's **table** accounts for, as distinct from the period its parity
+   * rule governs.
+   *
+   * Inside it a date with no row is one the operator collects normally; outside it the same absence
+   * says nothing. Carried across the worker boundary because the popup and the reminder both decide
+   * whether a date may be shown at all from it — a nominal date no table reaches is withheld rather
+   * than assumed, which is what keeps a public holiday from being announced as a collection day.
+   */
+  replacementAuthority: HouseholdDateRangeSchema,
+  // Only a household bin: a calculated day becomes a curbside instruction (`HouseholdBinSchema`).
+  parity: z.strictObject({ even: HouseholdBinSchema, odd: HouseholdBinSchema }),
   replacements: z.array(
     z.strictObject({
       nominalDate: z.iso.date(),
@@ -593,7 +764,6 @@ export const HouseholdRulesSummarySchema = z.strictObject({
     timeZone: z.string().min(1),
   }),
   revision: z.string().min(1),
-  checkedAt: z.string().min(1),
   announcementsReviewedThrough: z.iso.date(),
   /** The three checks behind `verification`, so a surface can say what was actually established. */
   checks: z.strictObject({
@@ -603,6 +773,73 @@ export const HouseholdRulesSummarySchema = z.strictObject({
   }),
   verification: z.enum(['verified', 'unverified', 'changed']),
 });
+
+export const HouseholdRulesSummarySchema = z
+  .strictObject({
+    providerId: identifier(),
+    cityId: identifier(),
+    /** At least one; an empty list would calculate nothing while reporting success. */
+    editions: z.array(HouseholdRuleEditionSummarySchema).min(1),
+    checkedAt: z.string().min(1),
+  })
+  /**
+   * The same ambiguity refusal the HTTP boundary makes, repeated here on purpose.
+   *
+   * This boundary is crossed by a value that has already been validated once, and revalidating it is
+   * the repository's standing position: the popup turns this into dates somebody acts on. Two editions
+   * claiming one ISO week-year would make the bin depend on array order, which is not a failure any
+   * surface could notice.
+   */
+  .superRefine((rules, ctx) => {
+    const seenIds = new Set<string>();
+    const seenWeekYears = new Set<number>();
+
+    for (const [index, edition] of rules.editions.entries()) {
+      if (seenIds.has(edition.editionId) || seenWeekYears.has(edition.weekYear)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['editions', index],
+          message: 'two editions claim the same identity or ISO week-year',
+        });
+      }
+
+      seenIds.add(edition.editionId);
+      seenWeekYears.add(edition.weekYear);
+
+      /*
+       * One answer per nominal date within one table. A table that contradicts itself leaves nothing
+       * to disclose and no way to choose: this client takes the first matching row and the installed
+       * AR-009 one takes the last, so one response would put two different dates on two screens.
+       */
+      const assertedBy = new Map<string, string>();
+
+      for (const [row, replacement] of edition.replacements.entries()) {
+        if (
+          replacement.nominalDate < edition.replacementAuthority.from ||
+          replacement.nominalDate > edition.replacementAuthority.to
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['editions', index, 'replacements', row, 'nominalDate'],
+            message: 'a replacement lies outside the range its own table accounts for',
+          });
+        }
+
+        const asserted = `${replacement.actualDate}\u0000${replacement.reason}`;
+        const already = assertedBy.get(replacement.nominalDate);
+
+        if (already !== undefined && already !== asserted) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['editions', index, 'replacements', row, 'nominalDate'],
+            message: 'one table gives a nominal date two different replacements',
+          });
+        }
+
+        assertedBy.set(replacement.nominalDate, asserted);
+      }
+    }
+  });
 
 export type HouseholdRulesSummary = z.infer<typeof HouseholdRulesSummarySchema>;
 

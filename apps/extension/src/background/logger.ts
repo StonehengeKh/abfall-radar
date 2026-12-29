@@ -52,6 +52,9 @@ export const toLogFields = (failure: GatewayFailure): Record<string, unknown> =>
     case 'network':
     case 'cancelled':
       return { kind: failure.kind, operation: failure.operation };
+    case 'withheld':
+      // How many periods, not which days: enough to tell a contradiction from a store failure in a log.
+      return { kind: failure.kind, operation: failure.operation, periods: failure.periods.length };
     case 'unsupported_message':
       return { kind: failure.kind };
   }

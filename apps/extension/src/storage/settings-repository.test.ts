@@ -1390,7 +1390,7 @@ describe('reading a versioned record this build cannot read', () => {
   });
 });
 
-describe('version 4: the upgrade, the presentation preferences and the household bins', () => {
+describe('version 5: the upgrade, the presentation preferences and the household bins', () => {
   /** A version-2 record as that build wrote it, every value unlike the defaults. */
   const V2_RECORD = {
     version: 2,
@@ -1512,7 +1512,7 @@ describe('version 4: the upgrade, the presentation preferences and the household
  * unchanged is not proof that a draft is current.
  */
 describe('a stale draft and the household bins', () => {
-  const HOUSEHOLD = { ...OFFICIAL_SELECTION, weekday: 1 as const };
+  const HOUSEHOLD = { ...OFFICIAL_SELECTION, profile: 'both' as const, weekday: 1 as const };
   const ENABLED = {
     ...defaultSettings,
     selection: OFFICIAL_SELECTION,
@@ -1542,13 +1542,34 @@ describe('a stale draft and the household bins', () => {
     expect((await readSettings()).reminderTime).toBe(defaultSettings.reminderTime);
   });
 
+  it('refuses a stale draft when only bin availability changed', async () => {
+    await writeSettings(ENABLED);
+    const draft = {
+      expectedSelection: OFFICIAL_SELECTION,
+      expectedHousehold: HOUSEHOLD,
+      settings: ENABLED,
+    };
+    expect(
+      (
+        await persistSettings({
+          ...draft,
+          settings: { ...ENABLED, household: { ...HOUSEHOLD, profile: 'grey' } },
+        })
+      ).outcome,
+    ).toBe('persisted');
+    expect((await persistSettings(draft)).outcome).toBe('conflict');
+    expect((await readSettings()).household?.profile).toBe('grey');
+  });
   it('refuses an older draft when another window changed the weekday', async () => {
     await writeSettings(ENABLED);
 
     await persistSettings({
       expectedSelection: OFFICIAL_SELECTION,
       expectedHousehold: HOUSEHOLD,
-      settings: { ...ENABLED, household: { ...OFFICIAL_SELECTION, weekday: 4 } },
+      settings: {
+        ...ENABLED,
+        household: { ...OFFICIAL_SELECTION, profile: 'both' as const, weekday: 4 },
+      },
     });
 
     const stale = await persistSettings({
@@ -1558,7 +1579,11 @@ describe('a stale draft and the household bins', () => {
     });
 
     expect(stale.outcome).toBe('conflict');
-    expect((await readSettings()).household).toEqual({ ...OFFICIAL_SELECTION, weekday: 4 });
+    expect((await readSettings()).household).toEqual({
+      ...OFFICIAL_SELECTION,
+      profile: 'both' as const,
+      weekday: 4,
+    });
   });
 
   it('refuses an older draft that would re-enable bins another window never had', async () => {
@@ -1587,11 +1612,18 @@ describe('a stale draft and the household bins', () => {
     const result = await persistSettings({
       expectedSelection: OFFICIAL_SELECTION,
       expectedHousehold: HOUSEHOLD,
-      settings: { ...ENABLED, household: { ...OFFICIAL_SELECTION, weekday: 5 } },
+      settings: {
+        ...ENABLED,
+        household: { ...OFFICIAL_SELECTION, profile: 'both' as const, weekday: 5 },
+      },
     });
 
     expect(result.outcome).toBe('persisted');
-    expect((await readSettings()).household).toEqual({ ...OFFICIAL_SELECTION, weekday: 5 });
+    expect((await readSettings()).household).toEqual({
+      ...OFFICIAL_SELECTION,
+      profile: 'both' as const,
+      weekday: 5,
+    });
   });
 
   it('leaves the language and appearance to their own write, as before', async () => {

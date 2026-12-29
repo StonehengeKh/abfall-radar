@@ -259,6 +259,11 @@ export const SettingsView = ({
 
     setDraft((current) => ({
       ...current,
+      household:
+        current.selection?.providerId === area.providerId &&
+        current.selection.serviceAreaId === area.id
+          ? current.household
+          : null,
       selection: { providerId: area.providerId, serviceAreaId: area.id },
     }));
   };
@@ -267,7 +272,7 @@ export const SettingsView = ({
   const handleResetArea = () => {
     setAreaError(null);
     setSaveError(null);
-    setDraft((current) => ({ ...current, selection: null }));
+    setDraft((current) => ({ ...current, selection: null, household: null }));
   };
 
   return (
@@ -375,6 +380,7 @@ export const SettingsView = ({
         by. Edits the draft like everything else here: nothing is stored until Save.
       */}
       <HouseholdSection
+        key={JSON.stringify(selection)}
         household={draft.household}
         onChange={(household) => setDraft((current) => ({ ...current, household }))}
         selection={selection}

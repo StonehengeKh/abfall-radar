@@ -132,7 +132,9 @@ export const CountdownPanelAt = ({
       </h3>
       {outcome.kind === 'no_future_collection' ? (
         <p className="text-sm break-words text-ar-text" data-testid="countdown-none">
-          {messages.countdown.noFurtherDates}
+          {view.incomplete === true
+            ? messages.countdown.noFurtherDatesShown
+            : messages.countdown.noFurtherDates}
         </p>
       ) : (
         <CountdownToTarget locale={locale} messages={messages} now={now} target={outcome.target} />

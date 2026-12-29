@@ -1013,6 +1013,8 @@ describe('confirming a household weekday', () => {
 
     await user.click(screen.getByTestId('household-enable'));
     await user.selectOptions(screen.getByTestId('household-weekday'), '4');
+    expect(screen.getByTestId('household-confirm')).toBeDisabled();
+    await user.click(screen.getByRole('radio', { name: 'Braune und graue Tonne' }));
 
     // Chosen but not confirmed: still nothing in the draft.
     expect(screen.getByTestId('household-confirm')).toBeEnabled();
@@ -1020,8 +1022,16 @@ describe('confirming a household weekday', () => {
     await user.click(screen.getByTestId('household-confirm'));
     await user.click(saveButton());
 
-    expect(householdOf(save)).toEqual({ ...OFFICIAL_SELECTION, weekday: 4 });
-    expect((await readSettings()).household).toEqual({ ...OFFICIAL_SELECTION, weekday: 4 });
+    expect(householdOf(save)).toEqual({
+      ...OFFICIAL_SELECTION,
+      profile: 'both' as const,
+      weekday: 4,
+    });
+    expect((await readSettings()).household).toEqual({
+      ...OFFICIAL_SELECTION,
+      profile: 'both' as const,
+      weekday: 4,
+    });
   });
 
   it('moves focus to the chooser when Enable is replaced by it', async () => {
@@ -1042,6 +1052,8 @@ describe('confirming a household weekday', () => {
 
     await user.click(screen.getByTestId('household-enable'));
     await user.selectOptions(screen.getByTestId('household-weekday'), '4');
+    expect(screen.getByTestId('household-confirm')).toBeDisabled();
+    await user.click(screen.getByRole('radio', { name: 'Braune und graue Tonne' }));
 
     // Reached and activated the way a keyboard user does, because that is who the defect stranded.
     await user.tab();
@@ -1064,6 +1076,8 @@ describe('confirming a household weekday', () => {
 
     await user.click(screen.getByTestId('household-enable'));
     await user.selectOptions(screen.getByTestId('household-weekday'), '4');
+    expect(screen.getByTestId('household-confirm')).toBeDisabled();
+    await user.click(screen.getByRole('radio', { name: 'Braune und graue Tonne' }));
     await user.click(screen.getByTestId('household-confirm'));
 
     // Landing on Change is only useful if going forward from it continues down the surface.
@@ -1083,7 +1097,10 @@ describe('confirming a household weekday', () => {
   it('moves focus to Enable when Disable is replaced by it', async () => {
     const user = userEvent.setup();
 
-    const stored = { ...STORED, household: { ...OFFICIAL_SELECTION, weekday: 2 as const } };
+    const stored = {
+      ...STORED,
+      household: { ...OFFICIAL_SELECTION, profile: 'both' as const, weekday: 2 as const },
+    };
 
     await writeSettings(stored);
 
@@ -1098,7 +1115,10 @@ describe('confirming a household weekday', () => {
   it('keeps a confirmed weekday through an unrelated edit', async () => {
     const user = userEvent.setup();
 
-    const stored = { ...STORED, household: { ...OFFICIAL_SELECTION, weekday: 2 as const } };
+    const stored = {
+      ...STORED,
+      household: { ...OFFICIAL_SELECTION, profile: 'both' as const, weekday: 2 as const },
+    };
 
     await writeSettings(stored);
 
@@ -1109,13 +1129,20 @@ describe('confirming a household weekday', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: /Uhrzeit/ }), '20:00');
     await user.click(saveButton());
 
-    expect(householdOf(save)).toEqual({ ...OFFICIAL_SELECTION, weekday: 2 });
+    expect(householdOf(save)).toEqual({
+      ...OFFICIAL_SELECTION,
+      profile: 'both' as const,
+      weekday: 2,
+    });
   });
 
   it('forgets the weekday when the bins are switched off', async () => {
     const user = userEvent.setup();
 
-    const stored = { ...STORED, household: { ...OFFICIAL_SELECTION, weekday: 2 as const } };
+    const stored = {
+      ...STORED,
+      household: { ...OFFICIAL_SELECTION, profile: 'both' as const, weekday: 2 as const },
+    };
 
     await writeSettings(stored);
 
@@ -1135,6 +1162,7 @@ describe('confirming a household weekday', () => {
       household: {
         providerId: OFFICIAL_PROVIDER_ID,
         serviceAreaId: 'koblenz-elsewhere',
+        profile: 'both' as const,
         weekday: 2 as const,
       },
     };

@@ -1,46 +1,29 @@
-/**
- * The household's own setting for the two bins the operator publishes no calendar for.
- *
- * One weekday, remembered against the district it was confirmed for. Nothing else: no dates, no rules,
- * no schedule. The rules come from the API on every visit, so a year-old holiday table can never be
- * served from a previous session, and the weekday is the only part the API cannot know.
- *
- * **Bound to the location, deliberately.** A weekday is a fact about one address on one operator's
- * route. Carrying it to another district — or to another municipality entirely — would produce dates
- * that look exactly as confident as the right ones, so a stored setup that does not name the current
- * selection is ignored rather than reused. Changing district therefore switches the household bins off
- * until the person confirms a weekday for the new one.
- *
- * Read as untrusted input on every visit, like the confirmed selection beside it: a record written by
- * another version, edited by hand, or handed back malformed is discarded rather than repaired.
- */
+import {
+  type HouseholdConfiguration,
+  HouseholdConfigurationSchema,
+  HouseholdProfileSchema,
+} from '@abfall-radar/domain';
 
-/** Bumped whenever the shape changes; an older or newer record is discarded, never migrated in place. */
-export const HOUSEHOLD_SETUP_VERSION = 1;
+/** Only the local answers and their location binding. A v1 weekday never confirms the bins. */
+export const HOUSEHOLD_SETUP_VERSION = 2;
 
 export const HOUSEHOLD_SETUP_STORAGE_KEY = 'abfall-radar.household-setup';
 
 /** ISO weekday numbering, 1 Monday through 7 Sunday, matching every other calculation. */
 export type StoredWeekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
-export interface StoredHouseholdSetup {
+export interface StoredHouseholdSetup extends HouseholdConfiguration {
   readonly version: number;
-  readonly providerId: string;
-  readonly serviceAreaId: string;
-  readonly weekday: StoredWeekday;
 }
 
 export interface HouseholdSetupStore {
   read(): StoredHouseholdSetup | null;
-  write(setup: Omit<StoredHouseholdSetup, 'version'>): void;
-  clear(): void;
+  write(setup: Omit<StoredHouseholdSetup, 'version'>): boolean;
+  clear(): boolean;
 }
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '';
-
-const isWeekday = (value: unknown): value is StoredWeekday =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 7;
 
 export const parseHouseholdSetup = (raw: string | null): StoredHouseholdSetup | null => {
   if (raw === null) {
@@ -61,19 +44,27 @@ export const parseHouseholdSetup = (raw: string | null): StoredHouseholdSetup | 
 
   const record = value as Record<string, unknown>;
 
-  if (record.version !== HOUSEHOLD_SETUP_VERSION) {
+  if (record.version !== 1 && record.version !== HOUSEHOLD_SETUP_VERSION) {
     return null;
   }
 
   const { providerId, serviceAreaId, weekday } = record;
 
-  // All three together or nothing: a weekday without the district it belongs to is not a setup, it is a
-  // number that would be applied to whichever district happens to be selected.
-  if (!isNonEmptyString(providerId) || !isNonEmptyString(serviceAreaId) || !isWeekday(weekday)) {
+  if (
+    !isNonEmptyString(providerId) ||
+    !isNonEmptyString(serviceAreaId) ||
+    (record.version === 1 && weekday === null)
+  )
     return null;
-  }
-
-  return { version: HOUSEHOLD_SETUP_VERSION, providerId, serviceAreaId, weekday };
+  const profile =
+    record.version === 1 ? null : (HouseholdProfileSchema.safeParse(record.profile).data ?? null);
+  const local = HouseholdConfigurationSchema.safeParse({
+    providerId,
+    serviceAreaId,
+    weekday,
+    profile,
+  });
+  return local.success ? { ...local.data, version: HOUSEHOLD_SETUP_VERSION } : null;
 };
 
 /**
@@ -101,7 +92,10 @@ export const setupFor = (
 export const browserHouseholdSetupStore: HouseholdSetupStore = {
   read() {
     try {
-      return parseHouseholdSetup(window.localStorage.getItem(HOUSEHOLD_SETUP_STORAGE_KEY));
+      const raw = window.localStorage.getItem(HOUSEHOLD_SETUP_STORAGE_KEY);
+      const setup = parseHouseholdSetup(raw);
+      if (setup && raw && JSON.parse(raw).version === 1) browserHouseholdSetupStore.write(setup);
+      return setup;
     } catch {
       return null;
     }
@@ -110,17 +104,19 @@ export const browserHouseholdSetupStore: HouseholdSetupStore = {
     try {
       window.localStorage.setItem(
         HOUSEHOLD_SETUP_STORAGE_KEY,
-        JSON.stringify({ version: HOUSEHOLD_SETUP_VERSION, ...setup }),
+        JSON.stringify({ ...setup, version: HOUSEHOLD_SETUP_VERSION }),
       );
+      return true;
     } catch {
-      // The setting is a convenience; failing to remember it must never fail the visit.
+      return false;
     }
   },
   clear() {
     try {
       window.localStorage.removeItem(HOUSEHOLD_SETUP_STORAGE_KEY);
+      return true;
     } catch {
-      // As above.
+      return false;
     }
   },
 };

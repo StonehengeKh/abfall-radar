@@ -18,6 +18,9 @@ export const PROBLEM_CODES = [
   'INTERNAL_SERVER_ERROR',
   'UPSTREAM_SOURCE_INVALID',
   'UPSTREAM_SOURCE_UNAVAILABLE',
+  'SERVICE_BUSY',
+  'STORAGE_UNAVAILABLE',
+  'SOURCE_NOT_VERIFIED',
 ] as const;
 
 export type ProblemCode = (typeof PROBLEM_CODES)[number];
@@ -89,6 +92,24 @@ export const problemCatalogue: Record<ProblemCode, ProblemDefinition> = {
     status: 502,
     detail:
       'The official source was retrieved but could not be used, and no valid schedule is available.',
+  },
+  SERVICE_BUSY: {
+    type: `${PROBLEM_TYPE_PREFIX}service-busy`,
+    title: 'Service busy',
+    status: 503,
+    detail: 'Schedule read capacity is temporarily exhausted. Please try again later.',
+  },
+  STORAGE_UNAVAILABLE: {
+    type: `${PROBLEM_TYPE_PREFIX}storage-unavailable`,
+    title: 'Schedule storage unavailable',
+    status: 503,
+    detail: 'The API cannot currently read the accepted schedule.',
+  },
+  SOURCE_NOT_VERIFIED: {
+    type: `${PROBLEM_TYPE_PREFIX}source-not-verified`,
+    title: 'Verification unavailable',
+    status: 503,
+    detail: 'Current verification of the household rules is unavailable.',
   },
   UPSTREAM_SOURCE_UNAVAILABLE: {
     type: `${PROBLEM_TYPE_PREFIX}upstream-source-unavailable`,
@@ -266,6 +287,34 @@ export const UpstreamSourceUnavailableProblemSchema = codedProblem('UPSTREAM_SOU
   instance: COLLECTION_EVENTS_INSTANCE,
 });
 
+const ServiceBusySchema = codedProblem('SERVICE_BUSY', {
+  id: 'ServiceBusyProblem',
+  description: 'The server cannot admit another schedule read within its capacity limits.',
+  instance: COLLECTION_EVENTS_INSTANCE,
+});
+const StorageUnavailableSchema = codedProblem('STORAGE_UNAVAILABLE', {
+  id: 'StorageUnavailableProblem',
+  description: 'The API cannot read a compatible committed schedule.',
+  instance: COLLECTION_EVENTS_INSTANCE,
+});
+const SourceNotVerifiedSchema = codedProblem('SOURCE_NOT_VERIFIED', {
+  id: 'SourceNotVerifiedProblem',
+  description: 'The household verification is absent or expired.',
+  instance: '/api/v1/providers/koblenz-servicebetrieb/household-rules',
+});
+export const ScheduleUnavailableSchema = z
+  .discriminatedUnion('code', [
+    UpstreamSourceUnavailableProblemSchema,
+    ServiceBusySchema,
+    StorageUnavailableSchema,
+    SourceNotVerifiedSchema,
+  ])
+  .meta({
+    id: 'ScheduleUnavailableProblem',
+    description:
+      'Schedule temporarily unavailable. The code distinguishes local capacity, storage, missing household verification and municipal retrieval failure.',
+  });
+
 export interface ApiProblemOptions {
   readonly status?: number;
   readonly errors?: readonly ValidationIssue[];
@@ -302,6 +351,23 @@ export class ApiProblem extends Error {
 
   static scheduleRangeNotCovered(): ApiProblem {
     return new ApiProblem('SCHEDULE_RANGE_NOT_COVERED');
+  }
+
+  /**
+   * An official source was retrieved and cannot be used.
+   *
+   * Distinct from `fromSourceFailure` in where the judgement is made rather than in what it means: a
+   * provider decides this for a document it fetched, a route decides it for a result that violates an
+   * invariant the contract depends on. Both are the same thing to a client — the source is there and
+   * is not usable — and neither carries any detail of it across.
+   */
+  static upstreamSourceInvalid(): ApiProblem {
+    return new ApiProblem('UPSTREAM_SOURCE_INVALID');
+  }
+
+  /** The official source did not answer for the days asked for, so a retry may succeed. */
+  static upstreamSourceUnavailable(): ApiProblem {
+    return new ApiProblem('UPSTREAM_SOURCE_UNAVAILABLE');
   }
 
   /**

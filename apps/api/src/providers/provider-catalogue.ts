@@ -1,9 +1,10 @@
 import {
+  declaredValidity,
   demoScheduleProvider,
   type OfficialScheduleProvider,
   type ScheduleProvider,
 } from '@abfall-radar/data-providers';
-import type { Clock, FetchLike } from '@abfall-radar/data-providers/node';
+import type { Clock, FetchLike, OfficialScheduleReader } from '@abfall-radar/data-providers/node';
 import {
   createKoblenzScheduleProvider,
   getKoblenzHouseholdRules,
@@ -41,6 +42,7 @@ export type ProviderCatalogueEntry =
        * with no rules must produce a `404`, not a rule set with no replacements, which a client would
        * apply as though the year had no holidays.
        */
+      readonly projectionClock?: Clock;
       readonly householdRules?: () => Promise<HouseholdCollectionRules>;
     };
 
@@ -56,19 +58,30 @@ export interface ProviderRuntime {
   readonly clock?: Clock;
 }
 
-export const createProviderCatalogue = (runtime: ProviderRuntime = {}): ProviderCatalogue => [
+export const createProviderCatalogue = (
+  runtime: ProviderRuntime = {},
+  persistent?: {
+    reader: OfficialScheduleReader;
+    clock: Clock;
+    householdRules: () => Promise<HouseholdCollectionRules>;
+  },
+): ProviderCatalogue => [
   { sourceKind: 'demo', provider: demoScheduleProvider },
   {
     sourceKind: 'official_ics',
     provider: createKoblenzScheduleProvider({
+      ...(persistent ? { reader: persistent.reader } : {}),
       ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
       ...(runtime.clock === undefined ? {} : { clock: runtime.clock }),
     }),
-    householdRules: () =>
-      getKoblenzHouseholdRules({
-        ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
-        ...(runtime.clock === undefined ? {} : { clock: runtime.clock }),
-      }),
+    ...(persistent ? { projectionClock: persistent.clock } : {}),
+    householdRules:
+      persistent?.householdRules ??
+      (() =>
+        getKoblenzHouseholdRules({
+          ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
+          ...(runtime.clock === undefined ? {} : { clock: runtime.clock }),
+        })),
   },
 ];
 
@@ -113,15 +126,14 @@ export const toCollectionEventsCapability = (
     return { availability: 'unavailable' };
   }
 
-  const manifest = entry.provider.findManifest(serviceAreaId);
+  const area = entry.provider.findServiceArea(serviceAreaId);
 
-  return manifest === undefined
+  // The envelope of every edition the area publishes, so a client derives a range that reaches into a
+  // newly published year without choosing one. A gap between editions is not hidden by this: a strict
+  // request across one is refused, and a partial one reports it as an unpublished period.
+  return area === undefined
     ? { availability: 'unavailable' }
-    : {
-        availability: 'available',
-        timeZone: manifest.timeZone,
-        validity: { from: manifest.validFrom, to: manifest.validTo },
-      };
+    : { availability: 'available', timeZone: area.timeZone, validity: declaredValidity(area) };
 };
 
 /**

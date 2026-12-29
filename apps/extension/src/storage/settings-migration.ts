@@ -4,6 +4,7 @@ import {
   AppSettingsSchema,
   DEFAULT_PRESENTATION,
   defaultSettings,
+  HouseholdSetupSchema,
   LegacyAppSettingsSchema,
   SETTINGS_SCHEMA_VERSION,
   type ServiceAreaSelection,
@@ -78,6 +79,13 @@ const migrateLegacySelection = (districtId: string): ServiceAreaSelection | null
 const declaresVersion = (raw: unknown): boolean =>
   typeof raw === 'object' && raw !== null && Object.hasOwn(raw, 'version');
 
+// A legacy weekday cannot attest to bin availability. Recover the rest of an
+// otherwise valid record even if just the profile is missing or damaged.
+const weekdayOnly = AppSettingsSchema.extend({
+  version: z.union([z.literal(4), z.literal(SETTINGS_SCHEMA_VERSION)]),
+  household: HouseholdSetupSchema.extend({ profile: z.unknown().optional() }).nullable(),
+});
+
 export const migrateSettings = (raw: unknown): SettingsMigration => {
   // 1. Nothing stored. A fresh installation, which is not a failure and writes nothing.
   if (raw === null || raw === undefined) {
@@ -91,15 +99,28 @@ export const migrateSettings = (raw: unknown): SettingsMigration => {
     return { outcome: 'current', settings: current.data };
   }
 
+  const recover = weekdayOnly.safeParse(raw);
+  if (recover.success) {
+    const { household, ...settings } = recover.data;
+    return {
+      outcome: 'migrated',
+      settings: {
+        ...settings,
+        version: SETTINGS_SCHEMA_VERSION,
+        household: household === null ? null : { ...household, profile: null },
+      },
+    };
+  }
+
   /**
-   * 3. Version 2, exactly as that build wrote it: carried onto version 3 **locally**, with no request.
+   * 3. Version 2, exactly as that build wrote it: carried onto the current version **locally**, with no request.
    *
    * Every stored value survives — the selection in the same `{ providerId, serviceAreaId }` shape, the
    * reminders and the waste types — and the two preferences version 2 had no field for take their defaults.
    * The selection is not re-verified here: it is only identifiers, and the popup revalidates it through the
    * API before anything is requested for it, exactly as it would have under version 2.
    *
-   * Idempotent across reopenings: once version 3 is written, step 2 answers `current` and nothing is migrated
+   * Idempotent across reopenings: once the current version is written, step 2 answers `current` and nothing is migrated
    * again, so a language or appearance chosen after the upgrade is never reset to a default.
    */
   const previous = SettingsV2Schema.safeParse(raw);
@@ -122,14 +143,14 @@ export const migrateSettings = (raw: unknown): SettingsMigration => {
   }
 
   /**
-   * 3b. Version 3 becomes version 4 by gaining the household setup, switched **off**.
+   * 3b. Version 3 upgrades by gaining the household setup, switched **off**.
    *
    * Every stored value survives, including the language and appearance version 3 introduced. The new
    * field starts `null` because the weekday it would hold is something only the household knows — there
    * is no default that could be right, and a guessed one would produce confident dates for a route
    * nobody confirmed.
    *
-   * Idempotent across reopenings for the same reason the previous step is: once version 4 is written,
+   * Idempotent across reopenings for the same reason the previous step is: once the current version is written,
    * step 2 answers `current` and nothing is migrated again.
    */
   const version3 = SettingsV3Schema.safeParse(raw);

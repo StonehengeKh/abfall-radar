@@ -196,7 +196,7 @@ const V3_SETTINGS = {
   appearance: 'light',
 } as const;
 
-describe('version 3 onto version 4', () => {
+describe('version 3 onto version 5', () => {
   it('keeps every stored value, including the language and appearance version 3 introduced', () => {
     const migration = migrateSettings(V3_SETTINGS);
 
@@ -238,6 +238,7 @@ describe('version 3 onto version 4', () => {
       household: {
         providerId: 'koblenz-servicebetrieb',
         serviceAreaId: 'koblenz-neuendorf',
+        profile: 'both' as const,
         weekday: 1,
       },
     };
@@ -247,6 +248,7 @@ describe('version 3 onto version 4', () => {
     expect(reopened.settings.household).toEqual({
       providerId: 'koblenz-servicebetrieb',
       serviceAreaId: 'koblenz-neuendorf',
+      profile: 'both' as const,
       weekday: 1,
     });
   });
@@ -258,7 +260,7 @@ describe('version 3 onto version 4', () => {
   });
 });
 
-describe('version 2 onto version 4', () => {
+describe('version 2 onto version 5', () => {
   it('keeps every stored value and the selection in its existing shape', () => {
     const migration = migrateSettings(V2_SETTINGS);
 
@@ -501,5 +503,24 @@ describe('a record that declares no version', () => {
 
     expect(twice.outcome).toBe('current');
     expect(twice.settings).toEqual(once.settings);
+  });
+});
+
+describe('v4 weekday to v5 explicit bins', () => {
+  it.each([
+    [4, undefined],
+    [4, 'both'],
+    [5, undefined],
+    [5, 'future'],
+    [5, 42],
+    [5, true],
+  ])('does not infer two bins from v%s with %s', (version, profile) => {
+    const weekday = { ...V3_SETTINGS.selection, weekday: 1 };
+    const result = migrateSettings({ ...V3_SETTINGS, version, household: { ...weekday, profile } });
+    expect(result).toEqual({
+      outcome: 'migrated',
+      settings: { ...V3_SETTINGS, version: 5, household: { ...weekday, profile: null } },
+    });
+    expect(migrateSettings(result.settings)).toEqual({ ...result, outcome: 'current' });
   });
 });

@@ -1,83 +1,255 @@
 import { storage } from 'wxt/utils/storage';
 import { z } from 'zod';
-import { type SchedulePayload, SchedulePayloadSchema } from '@/src/messaging/contract';
+import { SchedulePayloadSchema } from '@/src/messaging/contract';
+import { type CacheKeyParts, toCacheKey } from './cache-key';
+import {
+  expire,
+  isWellFormed,
+  join,
+  type Knowledge,
+  KnowledgeSchema,
+  observe,
+  repairSpillovers,
+  retainWindow,
+  type ScheduleAnswer,
+} from './schedule-knowledge';
+import {
+  emptyGuard,
+  type Guard,
+  guardKeyOf,
+  readGuard,
+  UNREADABLE_GUARD,
+  withComponent,
+  writeGuard,
+} from './schedule-tombstone';
+import { registerWorkerMemory } from './worker-memory';
+
+export {
+  CACHE_RETENTION_DAYS,
+  CACHE_RETENTION_MS,
+  type CacheKeyParts,
+  toCacheKey,
+} from './cache-key';
+export type { Knowledge, ScheduleAnswer } from './schedule-knowledge';
 
 /**
- * The last successful schedule response, so the popup paints immediately on open and stays useful while
- * the API is briefly unreachable.
- *
- * Owned by the background worker, which is the only surface that talks to the API. The popup reaches this
- * through the message boundary, never directly, so the intersection policy lives in one place.
+ * One worker, one serialized read/decide/write operation. The ordinary commit is
+ * one record write. A guard may hold an uncommitted decision, a withdrawal or
+ * both. Resolve the pair identically on restore and refresh. Neither item is
+ * assumed to be atomic with its sibling or with in-memory state.
  */
+const RECORD_PREFIX = 'local:schedule-cache:' as const;
 
-const SCHEDULE_CACHE_KEY = 'local:schedule-cache' as const;
+/** The released whole-map items. Never read — their entries cannot be ordered — and removed once per worker. */
+const LEGACY_KEYS = ['local:schedule-cache', 'local:schedule-tombstones'] as const;
 
-/** Mirrors the stale-if-error window the server chose, so neither side outlives the other. */
-export const CACHE_RETENTION_DAYS = 7;
-
-const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
-
-export const CACHE_RETENTION_MS = CACHE_RETENTION_DAYS * MILLISECONDS_PER_DAY;
-
-/**
- * Keyed by the **normalized API origin** as well as the provider and area.
- *
- * The origin is part of the key so data retrieved from a development API can never be presented under a
- * different configured origin.
- */
-export interface CacheKeyParts {
-  readonly origin: string;
-  readonly providerId: string;
-  readonly serviceAreaId: string;
-}
-
-export const toCacheKey = ({ origin, providerId, serviceAreaId }: CacheKeyParts): string =>
-  `${origin}|${providerId}|${serviceAreaId}`;
-
-/** Strict, like every persisted schema: an unexpected member is a defect, not a newer contract. */
-export const ScheduleCacheEntrySchema = z.strictObject({
+const IdentitySchema = {
+  version: z.literal(4),
   origin: z.string().min(1),
   providerId: z.string().min(1),
   serviceAreaId: z.string().min(1),
-  /** Everything the response held, unfiltered. Restoring bounds only what is presented. */
-  schedule: SchedulePayloadSchema,
-  /** This client's own storage time, distinct from the server's `retrievedAt`. */
-  storedAt: z.iso.datetime(),
+};
+
+/** Strict, like every persisted schema: an unexpected member is a defect, not a newer contract. */
+export const ScheduleRecordSchema = z.union([
+  z.strictObject({
+    ...IdentitySchema,
+    /** The withdrawal this history began after; absent for an area whose guard never withdrew it. */
+    barrier: z.string().min(1).optional(),
+    replaces: z.string().min(1).optional(),
+    detached: z.literal(true).optional(),
+    knowledge: KnowledgeSchema,
+  }),
+  z.strictObject({
+    ...IdentitySchema,
+    /** Withdrawn by the withdrawal with this identity. */
+    withdrawn: z.string().min(1),
+    floor: KnowledgeSchema.optional(),
+  }),
+]);
+
+export type ScheduleRecord = z.infer<typeof ScheduleRecordSchema>;
+
+export const recordKeyOf = (parts: CacheKeyParts): `local:${string}` =>
+  `${RECORD_PREFIX}${toCacheKey(parts)}`;
+
+/** What the record says, once parsed and checked: nothing, a withdrawal, or a history. `invalid` is read as nothing. */
+type RecordView =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'withdrawn'; readonly id: string; readonly floor?: Knowledge }
+  | {
+      readonly kind: 'history';
+      readonly detached?: true;
+      readonly replaces?: string;
+      readonly barrier?: string;
+      readonly knowledge: Knowledge;
+    };
+
+/**
+ * Whether a history's contents agree with its identity and with what each witness declared. Persisted storage is
+ * untrusted; a contradiction drops the whole record, because repairing it would mean inventing which half was right.
+ */
+const isSelfConsistent = (parts: CacheKeyParts, knowledge: Knowledge): boolean =>
+  isWellFormed(knowledge) &&
+  knowledge.days.every((day) =>
+    day.claims.every((claim) => {
+      const witness = knowledge.witnesses[claim.witness];
+
+      if (witness === undefined || witness.provenance === undefined) {
+        // Opaque and expired witnesses state nothing; `isWellFormed` holds them to withheld claims.
+        return claim.events.length === 0;
+      }
+
+      const { validity } = witness.provenance;
+
+      return (
+        day.date >= validity.from &&
+        day.date <= validity.to &&
+        claim.events.every(
+          (event) =>
+            event.serviceAreaId === parts.serviceAreaId &&
+            // Official municipal data only, checked independently of the boundary that first accepted it.
+            event.source === 'municipal_ics',
+        ) &&
+        // The same schedule rules the message boundary applies: declared types and modes, product policy, windows.
+        SchedulePayloadSchema.safeParse({
+          events: claim.events,
+          provenance: witness.provenance,
+          servedRange: validity,
+          evidence: witness.evidence,
+        }).success
+      );
+    }),
+  );
+
+/** The record, parsed. Rejects when storage refuses the read; a record that does not hold up is `invalid`. */
+const readRecord = async (parts: CacheKeyParts): Promise<RecordView> => {
+  // A plain read: a defined item would add a read of its own on first use, outside the caller's retry.
+  const raw = await storage.getItem<unknown>(recordKeyOf(parts));
+
+  if (raw === null) {
+    return { kind: 'absent' };
+  }
+
+  const parsed = ScheduleRecordSchema.safeParse(raw);
+
+  if (
+    !parsed.success ||
+    parsed.data.origin !== parts.origin ||
+    parsed.data.providerId !== parts.providerId ||
+    parsed.data.serviceAreaId !== parts.serviceAreaId
+  ) {
+    return { kind: 'invalid' };
+  }
+
+  if ('withdrawn' in parsed.data) {
+    const { withdrawn: id, floor } = parsed.data;
+    return {
+      kind: 'withdrawn',
+      id,
+      ...(floor && isWellFormed(floor) && floor.witnesses.every((w) => w.opaque) ? { floor } : {}),
+    };
+  }
+
+  return isSelfConsistent(parts, parsed.data.knowledge)
+    ? {
+        kind: 'history',
+        ...(parsed.data.detached ? { detached: true as const } : {}),
+        ...(parsed.data.replaces === undefined ? {} : { replaces: parsed.data.replaces }),
+        ...(parsed.data.barrier === undefined ? {} : { barrier: parsed.data.barrier }),
+        knowledge: parsed.data.knowledge,
+      }
+    : { kind: 'invalid' };
+};
+
+/** Removes a record that does not hold up, so it is not parsed again on every read. Harmless to fail: it is ignored. */
+const evictInvalid = async (parts: CacheKeyParts, record: RecordView): Promise<void> => {
+  if (record.kind !== 'invalid') {
+    return;
+  }
+
+  try {
+    await storage.removeItem(recordKeyOf(parts));
+  } catch {
+    // Ignored either way.
+  }
+};
+
+const historyRecord = (
+  parts: CacheKeyParts,
+  barrier: string | undefined,
+  knowledge: Knowledge,
+): ScheduleRecord => ({
+  version: 4,
+  origin: parts.origin,
+  providerId: parts.providerId,
+  serviceAreaId: parts.serviceAreaId,
+  ...(barrier === undefined ? {} : { barrier }),
+  knowledge,
 });
 
-export type ScheduleCacheEntry = z.infer<typeof ScheduleCacheEntrySchema>;
+/**
+ * Writes a history. Answers whether storage accepted it. Knowledge is never emptied by combining — a witness goes only
+ * when another remains — so `undefined` means there was nothing to write, and nothing is.
+ */
+const writeHistory = async (
+  parts: CacheKeyParts,
+  barrier: string | undefined,
+  knowledge: Knowledge | undefined,
+  replaces?: string,
+  detached = false,
+): Promise<boolean> => {
+  if (knowledge === undefined) {
+    return true;
+  }
 
-const ScheduleCacheSchema = z.record(z.string(), z.unknown());
+  try {
+    await storage.setItem(recordKeyOf(parts), {
+      ...historyRecord(parts, barrier, knowledge),
+      ...(detached ? { detached: true } : {}),
+      ...(replaces !== undefined && replaces !== barrier ? { replaces } : {}),
+    });
 
-const cacheItem = storage.defineItem<Record<string, unknown>>(SCHEDULE_CACHE_KEY, {
-  fallback: {},
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const withdrawnRecord = (parts: CacheKeyParts, id: string): ScheduleRecord => ({
+  version: 4,
+  origin: parts.origin,
+  providerId: parts.providerId,
+  serviceAreaId: parts.serviceAreaId,
+  withdrawn: id,
 });
 
-const readRawCache = async (): Promise<Record<string, unknown>> => {
-  const parsed = ScheduleCacheSchema.safeParse(await cacheItem.getValue());
+/** One read with a single bounded retry: a transient refusal costs one more attempt, a persistent one is reported. */
+const attempt = async <Value>(
+  read: () => Promise<Value>,
+): Promise<{ readonly ok: true; readonly value: Value } | { readonly ok: false }> => {
+  for (let tries = 0; tries < 2; tries += 1) {
+    try {
+      return { ok: true, value: await read() };
+    } catch {
+      // Tried once more, then reported.
+    }
+  }
 
-  return parsed.success ? parsed.data : {};
+  return { ok: false };
 };
 
 /**
- * Serializes every mutation of the cache item.
- *
- * All three operations below are read-modify-write over the **whole** record: they read it, drop what is
- * unusable, and write the result back. Two of them running concurrently would both read the same base and
- * both write their own version, so the second write silently discards the first — a schedule stored for one
- * area would vanish because another area was refreshed at the same moment. The worker really does issue
- * these concurrently: the popup restores while a refresh writes, and an invalidation can land in between.
- *
- * A promise chain is enough here and needs no dependency. The tail is deliberately kept **non-rejecting**,
- * so one failed mutation cannot poison the queue and block every later operation; the failure still reaches
- * its own caller through the returned promise.
+ * Serializes every operation of the store. The tail is kept non-rejecting, so one failed operation cannot block every
+ * later one.
  */
-let mutationTail: Promise<void> = Promise.resolve();
+let tail: Promise<void> = Promise.resolve();
 
-const serializeMutation = <Result>(mutate: () => Promise<Result>): Promise<Result> => {
-  const result = mutationTail.then(mutate);
+const serialize = <Result>(operation: () => Promise<Result>): Promise<Result> => {
+  const result = tail.then(operation);
 
-  mutationTail = result.then(
+  tail = result.then(
     () => undefined,
     () => undefined,
   );
@@ -85,244 +257,430 @@ const serializeMutation = <Result>(mutate: () => Promise<Result>): Promise<Resul
   return result;
 };
 
-/**
- * Whether an entry's age puts it outside the retention window — in **either** direction.
- *
- * The age was computed as `now - storedAt` and compared only against the upper bound, so a timestamp in the
- * future produced a *negative* age and passed as comfortably fresh. That is not a hypothetical: this stamp is
- * written by the client's own clock, so a device whose clock was ahead when the entry was stored and has since
- * been corrected leaves an entry dated in the future — and it would then be retained for the whole seven days
- * plus however far ahead the clock had been, long after the policy says it should have gone.
- *
- * An entry cannot have been stored later than the moment it is being read, so a future stamp means the entry's
- * own record of when it was written cannot be trusted at all. There is nothing to salvage: the age is what
- * decides whether the data may still be presented as a recent official schedule, and an untrustworthy age makes
- * that decision unanswerable.
- *
- * `storedAt` exactly equal to `now` is valid — it is an entry stored this instant, which is the freshest
- * possible — so the future check is strict while the retention check stays inclusive.
- */
-const isExpired = (entry: ScheduleCacheEntry, now: Date): boolean => {
-  const age = now.getTime() - Date.parse(entry.storedAt);
+/** Knowledge this worker decided and the record does not hold, by key: real, and of the area's current history. */
+const pending = new Map<string, Knowledge>();
 
-  return age < 0 || age > CACHE_RETENTION_MS;
+// At most the last expanded foreground view, for equal-version checks on
+// the next page. Never a source for restores or alarms. Only a disagreement
+// can make a transient date relevant to durable storage.
+let expansion: { key: string; knowledge: Knowledge } | undefined;
+
+/**
+ * Areas this worker withdrew and has not recovered durably, with the withdrawal's identity. Set synchronously when a
+ * withdrawal begins, so nothing started afterwards can present the area.
+ */
+const withdrawnHere = new Map<string, string>();
+
+/** This worker's identity in the guards it writes. A restarted worker is another writer. */
+let writer = crypto.randomUUID();
+
+/** Whether this worker has removed the released whole-map items yet. */
+let legacyRemoved = false;
+
+/** For tests only: forgets this module's memory, which outlives one test's `fakeBrowser.reset()`. */
+export const resetScheduleCacheMemory = (): void => {
+  pending.clear();
+  expansion = undefined;
+  epochs.clear();
+  withdrawnHere.clear();
+  writer = crypto.randomUUID();
+  legacyRemoved = false;
+  tail = Promise.resolve();
 };
 
-/** Inclusive at both ends, on `YYYY-MM-DD` values that sort lexicographically. */
-const isWithinRange = (date: string, range: { from: string; to: string }): boolean =>
-  date >= range.from && date <= range.to;
+registerWorkerMemory(resetScheduleCacheMemory);
 
-/**
- * Whether an entry's contents agree with the entry's own identity.
- *
- * Schema validity says every member has the right shape. It says nothing about the members *describing the
- * same schedule* — and persisted storage is where that stops being a theoretical concern: it survives
- * upgrades, it was written by builds whose validation was weaker than today's, and nothing prevents a
- * corrupted or partial write from combining one area's identity with another's events.
- *
- * Each check below closes a path by which a schedule would cross a boundary it must never cross:
- *
- * - an event belonging to **another service area** would be displayed under this area's name and reminded
- *   about as this area's collection. One foreign event is enough; the set cannot be partly trusted.
- * - an event **outside the served range** breaks the one derivation everything downstream depends on. The
- *   display range is the intersection of the served range with what is wanted now, and the reminder considers
- *   only events inside it — so an event outside the served range is either invisible or, worse, treated as
- *   covered by a range that never included it.
- * - a served range **outside the declared validity window** contradicts the entry's own provenance: the
- *   requested range is clamped into that window before any request, so an entry claiming to have been served
- *   beyond it is describing something that could not have happened.
- * - an **inverted** served range makes every intersection meaningless, and would silently produce an empty
- *   display range that reads as "no collection scheduled".
- *
- * A contradiction drops the **whole** entry. Filtering the offending events out would leave a schedule that
- * looks complete for its range while being assembled from a record already known to be inconsistent, and
- * repairing it would mean inventing which half was correct.
- */
-const isSelfConsistent = (entry: ScheduleCacheEntry): boolean => {
-  const { servedRange, provenance, events } = entry.schedule;
+/** Whether this worker withdrew the area and has not recovered it durably. Synchronous. */
+export const isWithdrawnHere = (parts: CacheKeyParts): boolean =>
+  withdrawnHere.has(toCacheKey(parts));
 
-  if (servedRange.from > servedRange.to) {
-    return false;
+const removeLegacy = async (): Promise<void> => {
+  if (legacyRemoved) {
+    return;
   }
 
-  // The declared window itself has to contain a day. An inverted one makes every intersection against it empty,
-  // which reads as the source publishing nothing rather than as a contradictory record.
-  if (provenance.validity.from > provenance.validity.to) {
-    return false;
-  }
+  legacyRemoved = true;
 
-  if (servedRange.from < provenance.validity.from || servedRange.to > provenance.validity.to) {
-    return false;
+  try {
+    await storage.removeItems([...LEGACY_KEYS]);
+  } catch {
+    // Harmless: they are never read.
   }
+};
 
-  return events.every(
-    (event) =>
-      event.serviceAreaId === entry.serviceAreaId &&
-      isWithinRange(event.date, servedRange) &&
-      /**
-       * Official municipal data only, checked independently of the HTTP boundary that first accepted it.
-       *
-       * The transport now refuses a demo provider and any event that is not `municipal_ics`, but this record may
-       * have been written by a build that did not — or altered since. A cached demo or hand-entered event is the
-       * most damaging thing this extension could present: it appears under the operator's name, with their
-       * attribution, and a reminder built from it tells someone to act on a date nobody published.
-       *
-       * The provider's own `sourceKind` is not part of the persisted payload — the worker flattens the response
-       * and keeps `providerName` rather than the kind — so the event's `source` is what carries the claim here.
-       * That is the field the demo and user-rule cases both fail.
-       */
-      event.source === 'municipal_ics',
+// A withdrawal replaces the epoch synchronously. An old continuation can only
+// finish its in-flight write, never populate or clear the new epoch's memory.
+const epochs = new Map<string, string>();
+
+const combine = (...values: (Knowledge | undefined)[]) =>
+  values.reduce((known, next) => (next === undefined ? known : join(known, next)), undefined);
+
+/** No positive content survives a blind quarantine. Keep ordering evidence even
+ * across an immediate restart followed by an older but otherwise valid answer. */
+const veto = (value: Knowledge): Knowledge => ({
+  ...value,
+  witnesses: value.witnesses.map(({ observedAt, evidence }) => ({
+    observedAt,
+    evidence,
+    opaque: true,
+  })),
+  days: value.days.map(({ date, claims }) => ({
+    date,
+    claims: claims.map(({ witness, basis }) => ({ witness, basis, state: 'withheld', events: [] })),
+  })),
+});
+
+/** Admission and recovery use the same test. A guard left behind by a
+ * record-only withdrawal is older, even after restart and failed cleanup.
+ * Conversely a guard-only withdrawal voids an earlier record. In a split
+ * withdrawal neither side can prove the other side's positives. */
+const resolveHistory = (key: string, record: RecordView, guard: Guard | undefined, now: Date) => {
+  const here = withdrawnHere.get(key);
+  // A complete commit names a mismatched barrier it superseded. A
+  // subsequent withdrawal has a fresh identity and can never match it.
+  const ignored =
+    record.kind === 'history' &&
+    record.replaces !== undefined &&
+    record.replaces === guard?.withdrawal?.id;
+  const marker = ignored ? undefined : guard?.withdrawal?.id;
+  const recorded =
+    record.kind === 'history'
+      ? record.barrier
+      : record.kind === 'withdrawn'
+        ? record.id
+        : undefined;
+  // Name the original, unwithdrawn lineage too. Otherwise a guard-only
+  // recovery cannot prove that it replaced a record without a barrier.
+  const parent = record.kind === 'history' ? (recorded ?? 'original') : recorded;
+  const guardReplacedRecord = guard?.replaces !== undefined && guard.replaces === parent;
+  const barrier =
+    here ??
+    (record.kind === 'withdrawn' && !guardReplacedRecord ? record.id : (marker ?? recorded));
+  const history =
+    record.kind === 'history' && record.barrier === barrier && marker !== UNREADABLE_GUARD;
+  const linked =
+    !ignored &&
+    marker === barrier &&
+    marker !== UNREADABLE_GUARD &&
+    (record.kind === 'absent' || recorded === barrier || guardReplacedRecord);
+  const components = linked
+    ? combine(...(guard?.components ?? []).map((c) => c.knowledge))
+    : undefined;
+  const withdrawn =
+    here !== undefined || (!history && barrier !== undefined && components === undefined);
+  // Combine linked decisions before retention can erase one side of an identity conflict.
+  const disk = combine(
+    history ? record.knowledge : undefined,
+    components,
+    record.kind === 'withdrawn' ? record.floor : undefined,
+    ignored ? undefined : guard?.floor,
+    // A one-sided quarantine can leave earlier, stronger decisions on
+    // the opposite side. They can still veto, never grant permission.
+    guard?.floor && !history && record.kind === 'history' ? veto(record.knowledge) : undefined,
+    record.kind === 'withdrawn' && record.floor && !linked
+      ? combine(...(guard?.components ?? []).map((c) => veto(c.knowledge)))
+      : undefined,
+    // If a write to the only readable item raced a split withdrawal,
+    // it may contain a newer cancellation. Never import unlinked positives.
+    !linked && guard?.detached
+      ? combine(...guard.components.map((c) => veto(c.knowledge)))
+      : undefined,
+    !history && record.kind === 'history' && record.detached ? veto(record.knowledge) : undefined,
   );
+  const knowledge = expire(combine(disk, pending.get(key)), now);
+  return {
+    barrier,
+    parent,
+    knowledge,
+    withdrawn,
+    recovering: here !== undefined || (!history && barrier !== undefined),
+    dirty: pending.has(key) || guard !== undefined || knowledge !== disk,
+  };
 };
 
-export interface CacheReadContext {
-  readonly origin: string;
-  readonly now: Date;
-}
-
-/**
- * Removes every entry that is unusable: past its retention, belonging to another origin, or no longer
- * validating against the current entry schema.
- *
- * Eviction runs on every read and write, which is what bounds growth. A failed refresh never calls this
- * with a reason to drop a still-usable entry — that is the precise meaning of not destroying a usable
- * cached result.
- */
-const evictUnusable = (
-  raw: Record<string, unknown>,
-  { origin, now }: CacheReadContext,
-): Record<string, ScheduleCacheEntry> => {
-  const usable: Record<string, ScheduleCacheEntry> = {};
-
-  for (const [key, value] of Object.entries(raw)) {
-    const parsed = ScheduleCacheEntrySchema.safeParse(value);
-
-    if (!parsed.success || parsed.data.origin !== origin || isExpired(parsed.data, now)) {
-      continue;
-    }
-
-    // Persisted storage is untrusted: it survives upgrades, and nothing stops another process or a corrupted
-    // write from filing a record under a key that contradicts its own contents. A record claiming one area
-    // while stored under another's key would hand a lookup the wrong area's schedule — official-looking dates
-    // for somewhere the user never chose. Its identity therefore has to *derive* the key it was found under.
-    if (toCacheKey(parsed.data) !== key) {
-      continue;
-    }
-
-    // ...and the contents have to agree with that identity, not merely be well shaped.
-    if (!isSelfConsistent(parsed.data)) {
-      continue;
-    }
-
-    usable[key] = parsed.data;
+const clearGuard = async (parts: CacheKeyParts, guard: Guard | undefined) => {
+  if (!guard) return;
+  try {
+    await writeGuard(parts, undefined);
+  } catch {
+    // An unremoved guard is still subject to the same linkage check.
   }
-
-  return usable;
 };
 
-/**
- * Reads one entry, evicting anything unusable in the process.
- *
- * Returns `undefined` for a missing, invalid, expired, or foreign-origin entry — all four are "nothing
- * trustworthy is cached", and none of them is an error.
- */
-export const readCacheEntry = async (
+const saveGuard = async (parts: CacheKeyParts, guard: Guard): Promise<boolean> => {
+  try {
+    await writeGuard(parts, guard);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Preserve a readable side. Only if neither side can take a safe merge
+ * write a blind withdrawal with a negative ordering floor. */
+const protectUnreadable = async (
   parts: CacheKeyParts,
+  record: RecordView | undefined,
+  guard: Guard | undefined,
+  known: Knowledge,
   now: Date,
-): Promise<ScheduleCacheEntry | undefined> =>
-  // Serialized like the writes: this reads the record and can replace it, so it is a mutation too.
-  serializeMutation(async () => {
-    const raw = await readRawCache();
-    const usable = evictUnusable(raw, { origin: parts.origin, now });
+  current: () => boolean,
+) => {
+  const key = toCacheKey(parts);
+  const here = withdrawnHere.get(key);
+  if (record) {
+    const barrier =
+      here ??
+      (record.kind === 'history'
+        ? record.barrier
+        : record.kind === 'withdrawn'
+          ? record.id
+          : undefined);
+    const base =
+      record.kind === 'history' && record.barrier === barrier
+        ? record.knowledge
+        : record.kind === 'withdrawn'
+          ? record.floor
+          : undefined;
+    if (
+      await writeHistory(
+        parts,
+        barrier,
+        combine(expire(base, now), known),
+        record.kind === 'history' ? record.replaces : undefined,
+        true,
+      )
+    )
+      return;
+  } else if (guard) {
+    const own = guard.components.find((c) => c.writer === writer);
+    const next = withComponent(guard, writer, combine(own?.knowledge, known) ?? known, (values) =>
+      combine(...values),
+    );
+    if (await saveGuard(parts, { ...next, detached: true })) return;
+  }
+  if (!current()) return;
+  const id = crypto.randomUUID();
+  const floor = veto(
+    combine(
+      known,
+      record?.kind === 'history'
+        ? record.knowledge
+        : record?.kind === 'withdrawn'
+          ? record.floor
+          : undefined,
+      guard?.floor,
+      ...(guard?.components ?? []).map((c) => c.knowledge),
+    ) ?? known,
+  );
+  if (expansion?.key === key) expansion = undefined;
+  withdrawnHere.set(key, id);
+  pending.set(key, floor);
+  await persistWithdrawal(parts, id, floor);
+};
 
-    if (Object.keys(usable).length !== Object.keys(raw).length) {
-      await cacheItem.setValue(usable);
-    }
+/** What is known about one area right now, combined from its record, its guard and this worker's memory. */
+export type AreaState =
+  | { readonly kind: 'present'; readonly knowledge?: Knowledge }
+  | { readonly kind: 'withdrawn' };
 
-    const entry = usable[toCacheKey(parts)];
+/** What a read of one area answers. `unknown`: something needed could not be read, so nothing may be presented. */
+export type ScheduleRead = AreaState | { readonly kind: 'unknown' };
 
-    if (entry === undefined) {
-      return undefined;
-    }
+const readPair = async (parts: CacheKeyParts) => {
+  await removeLegacy();
+  const record = await attempt(() => readRecord(parts));
+  const guard = await attempt(() => readGuard(parts, (k) => isSelfConsistent(parts, k)));
+  return { record, guard };
+};
 
-    // Belt and braces on top of the key-derivation check above: the entry handed back must name exactly the
-    // origin, provider, and area that were asked for. Nothing downstream re-checks this, and both the display
-    // and the reminder path treat what they receive as the schedule for the requested area.
-    return entry.origin === parts.origin &&
-      entry.providerId === parts.providerId &&
-      entry.serviceAreaId === parts.serviceAreaId
-      ? entry
-      : undefined;
-  });
+const readHeld = async (parts: CacheKeyParts, now: Date): Promise<ScheduleRead> => {
+  const key = toCacheKey(parts);
+  if (withdrawnHere.has(key)) return { kind: 'withdrawn' };
+  const epoch = epochs.get(key);
+  const { record, guard } = await readPair(parts);
+  if (!guard.ok || !record.ok) return { kind: 'unknown' };
+  await evictInvalid(parts, record.value);
+  const view = resolveHistory(key, record.value, guard.value, now);
+  if (view.withdrawn || epochs.get(key) !== epoch) return { kind: 'withdrawn' };
+  const { knowledge, barrier } = view;
+  if (
+    knowledge &&
+    view.dirty &&
+    (await writeHistory(parts, barrier, knowledge, guard.value?.withdrawal?.id)) &&
+    epochs.get(key) === epoch
+  ) {
+    pending.delete(key);
+    await clearGuard(parts, guard.value);
+  }
+  if (epochs.get(key) !== epoch) return { kind: 'withdrawn' };
+  return knowledge ? { kind: 'present', knowledge } : { kind: 'present' };
+};
 
-export interface WriteCacheEntryInput extends CacheKeyParts {
-  readonly schedule: SchedulePayload;
-  readonly now: Date;
-}
+/** Reads one area's state. */
+export const readSchedule = (parts: CacheKeyParts, now: Date): Promise<ScheduleRead> =>
+  serialize(() => readHeld(parts, now));
 
-export type CacheWriteOutcome = 'written' | 'kept_newer';
+/** Reads one area's state from inside `holdingCache`, where `readSchedule` would wait for the caller itself. */
+export type HeldScheduleReader = (parts: CacheKeyParts, now: Date) => Promise<ScheduleRead>;
 
 /**
- * Stores a validated response.
- *
- * Only a response that passed transport validation ever reaches here; a failed refresh writes nothing.
- * An entry is overwritten only when the new `retrievedAt` is not older than the stored one, so an
- * upstream-stale response cannot displace a newer cached result.
+ * Runs `task` while no other operation of this worker can change the store, with a reader that does not wait for
+ * itself. The reminder reads the day it reminds about, re-reads the settings and creates the notification inside one
+ * hold. Keep the task short: every store operation waits for it.
  */
-export const writeCacheEntry = async ({
-  origin,
-  providerId,
-  serviceAreaId,
-  schedule,
-  now,
-}: WriteCacheEntryInput): Promise<CacheWriteOutcome> =>
-  serializeMutation(async () => {
-    const raw = await readRawCache();
-    const usable = evictUnusable(raw, { origin, now });
-    const key = toCacheKey({ origin, providerId, serviceAreaId });
-    const existing = usable[key];
+export const holdingCache = <Result>(
+  task: (read: HeldScheduleReader) => Promise<Result>,
+): Promise<Result> => serialize(() => task(readHeld));
 
-    if (
-      existing !== undefined &&
-      Date.parse(schedule.provenance.retrievedAt) <
-        Date.parse(existing.schedule.provenance.retrievedAt)
-    ) {
-      // The stored result is newer. Persist the eviction pass, but keep the better entry.
-      await cacheItem.setValue(usable);
-
-      return 'kept_newer';
-    }
-
-    const entry: ScheduleCacheEntry = {
-      origin,
-      providerId,
-      serviceAreaId,
-      schedule,
-      storedAt: now.toISOString(),
+export type RecordResult =
+  /** A withdrawal of the area began after the answer was requested: it may not be recorded or delivered. */
+  | { readonly kind: 'superseded' }
+  /** Storage could not be read; the answer is kept in memory and guarded where it could be, and nothing is presented. */
+  | { readonly kind: 'unreadable' }
+  | {
+      readonly kind: 'recorded';
+      readonly knowledge?: Knowledge;
+      /** Whether the record accepted the write. Only a durable answer may be delivered, or recover a withdrawal. */
+      readonly durable: boolean;
+      /** Whether the area was withdrawn when the answer was combined: this answer started its new history. */
+      readonly recovered: boolean;
     };
 
-    await cacheItem.setValue({ ...usable, [key]: ScheduleCacheEntrySchema.parse(entry) });
-
-    return 'written';
-  });
+export interface RecordAnswerInput extends CacheKeyParts {
+  /** Browsing can answer a larger range than reminders need offline. */
+  readonly retainThrough?: string;
+  readonly answer: ScheduleAnswer;
+  readonly now: Date;
+  /**
+   * Asked inside the hold, before anything is combined and again after storage was read: `false` once a withdrawal of
+   * the area began after the answer was requested. Defaults to always current.
+   */
+  readonly isCurrent?: () => boolean;
+}
 
 /**
- * Drops one entry.
- *
- * Used when a successful capability refresh reports the area `unavailable`: a provider that has withdrawn
- * a calendar must not keep answering through a cache, which is precisely the case where old data reads as
- * current official data.
+ * Combines a validated answer into what is known about its area, inside the store's hold, and persists the result.
+ * Only an answer that passed transport validation reaches here.
  */
-export const evictCacheEntry = async (parts: CacheKeyParts, now: Date): Promise<void> =>
-  serializeMutation(async () => {
-    const usable = evictUnusable(await readRawCache(), { origin: parts.origin, now });
-    const key = toCacheKey(parts);
-
-    if (!(key in usable)) {
-      return;
+export const recordAnswer = (input: RecordAnswerInput): Promise<RecordResult> => {
+  const { origin, providerId, serviceAreaId, now } = input;
+  const parts = { origin, providerId, serviceAreaId };
+  const key = toCacheKey(parts);
+  const epoch = epochs.get(key);
+  const current = () => epochs.get(key) === epoch && (input.isCurrent?.() ?? true);
+  return serialize(async (): Promise<RecordResult> => {
+    if (!current()) return { kind: 'superseded' };
+    const { record, guard } = await readPair(parts);
+    if (!current()) return { kind: 'superseded' };
+    const answer = observe(input.answer, now);
+    const previousPage =
+      input.retainThrough !== undefined && expansion?.key === key
+        ? expire(expansion.knowledge, now)
+        : undefined;
+    const observed = combine(previousPage, answer) ?? answer;
+    if (!record.ok || !guard.ok) {
+      const known = combine(expire(pending.get(key), now), observed) ?? observed;
+      pending.set(key, known);
+      await protectUnreadable(
+        parts,
+        record.ok ? record.value : undefined,
+        guard.ok ? (guard.value ?? emptyGuard(parts)) : undefined,
+        known,
+        now,
+        current,
+      );
+      return current() ? { kind: 'unreadable' } : { kind: 'superseded' };
     }
-
-    delete usable[key];
-
-    await cacheItem.setValue(usable);
+    const view = resolveHistory(key, record.value, guard.value, now);
+    const checked = repairSpillovers(view.knowledge, input.answer, observed);
+    const knowledge = combine(view.knowledge, checked) ?? checked;
+    // Keep the version vector and every contested date. Only affirmative browsing
+    // rows outside the ordinary reminder window are transient.
+    const retained =
+      input.retainThrough === undefined ? knowledge : retainWindow(knowledge, input.retainThrough);
+    const durable = await writeHistory(parts, view.barrier, retained, guard.value?.withdrawal?.id);
+    if (!current()) return { kind: 'superseded' };
+    if (durable) {
+      if (input.retainThrough !== undefined) expansion = { key, knowledge };
+      withdrawnHere.delete(key);
+      pending.delete(key);
+      await clearGuard(parts, guard.value);
+    } else {
+      // Keep the entire joined decision, including any cross-date veto. One
+      // component suffices when both reads succeeded.
+      pending.set(key, knowledge);
+      await saveGuard(parts, {
+        ...emptyGuard(parts),
+        ...(view.barrier === undefined ? {} : { withdrawal: { id: view.barrier } }),
+        ...(view.parent !== undefined && view.barrier !== undefined && view.parent !== view.barrier
+          ? { replaces: view.parent }
+          : {}),
+        components: [{ writer, knowledge }],
+      });
+    }
+    return current()
+      ? { kind: 'recorded', knowledge, durable, recovered: view.recovering }
+      : { kind: 'superseded' };
   });
+};
+
+/**
+ * Withdraws one area: this worker presents nothing for it from now on, synchronously; then, inside the hold, a fresh
+ * withdrawal identity is written to the record and to the guard — blind, so no unreadable item can stop it. Either
+ * write alone withdraws the area for a restarted worker: the record by saying so, the guard by voiding any record that
+ * does not carry the identity as its barrier.
+ *
+ * Best-effort on disk, never on memory: answers whether both writes were accepted, and the caller carries on either way.
+ */
+export const withdrawSchedule = (parts: CacheKeyParts, _now: Date): Promise<boolean> => {
+  const key = toCacheKey(parts);
+  const id = crypto.randomUUID();
+
+  // Before anything is awaited: nothing this worker starts from here on presents the area or keeps its old decisions.
+  epochs.set(key, id);
+  if (expansion?.key === key) expansion = undefined;
+  withdrawnHere.set(key, id);
+  pending.delete(key);
+
+  return serialize(async () => {
+    await removeLegacy();
+
+    pending.delete(key);
+    return persistWithdrawal(parts, id);
+  });
+};
+
+const persistWithdrawal = async (parts: CacheKeyParts, id: string, floor?: Knowledge) => {
+  const protection = floor === undefined ? {} : { floor };
+  const record = { ...withdrawnRecord(parts, id), ...protection };
+  const guard: Guard = { ...emptyGuard(parts), ...protection, withdrawal: { id } };
+
+  try {
+    await storage.setItems([
+      { key: recordKeyOf(parts), value: record },
+      { key: guardKeyOf(parts), value: guard },
+    ]);
+
+    return true;
+  } catch {
+    // Each on its own, so one refused item does not cost the other.
+  }
+
+  let recorded = true;
+  let guarded = true;
+
+  try {
+    await storage.setItem(recordKeyOf(parts), record);
+  } catch {
+    recorded = false;
+  }
+
+  try {
+    await writeGuard(parts, guard);
+  } catch {
+    guarded = false;
+  }
+
+  return recorded && guarded;
+};

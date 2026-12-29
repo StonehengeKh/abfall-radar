@@ -62,7 +62,7 @@ describe('the api-client validators against real API responses', () => {
     expect(capability).toEqual({
       availability: 'available',
       timeZone: 'Europe/Berlin',
-      validity: { from: '2026-01-01', to: '2026-12-31' },
+      validity: { from: '2026-01-01', to: '2027-12-31' },
     });
   });
 

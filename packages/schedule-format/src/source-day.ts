@@ -1,3 +1,5 @@
+import { calendarDateIn } from '@abfall-radar/domain/timestamp';
+
 /**
  * Calendar days in the zone a municipal source publishes in.
  *
@@ -25,36 +27,9 @@ const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000;
  * back to the device zone, never substitutes UTC, and never throws into rendering.
  */
 export const deriveSourceToday = (timeZone: string, now: Date): SourceTodayResult => {
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      calendar: 'gregory',
-      numberingSystem: 'latn',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(now);
+  const date = calendarDateIn(timeZone, now);
 
-    const read = (type: Intl.DateTimeFormatPartTypes): string | undefined =>
-      parts.find((part) => part.type === type)?.value;
-
-    const year = read('year');
-    const month = read('month');
-    const day = read('day');
-
-    if (
-      year === undefined ||
-      month === undefined ||
-      day === undefined ||
-      Number.isNaN(now.getTime())
-    ) {
-      return { ok: false, timeZone };
-    }
-
-    return { ok: true, date: `${year.padStart(4, '0')}-${month}-${day}` };
-  } catch {
-    return { ok: false, timeZone };
-  }
+  return date === undefined ? { ok: false, timeZone } : { ok: true, date };
 };
 
 /**

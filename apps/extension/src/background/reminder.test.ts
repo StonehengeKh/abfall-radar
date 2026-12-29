@@ -3,7 +3,7 @@ import type { CollectionEvent } from '@abfall-radar/domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
 import type { HouseholdRulesSummary, RestoredSchedulePayload } from '@/src/messaging/contract';
-import { writeCacheEntry } from '@/src/storage/schedule-cache';
+import { resetReminderMemory } from '@/src/storage/reminder-state';
 import { defaultSettings, type HouseholdSetup } from '@/src/storage/settings';
 import {
   invalidateSelectionIfMatches,
@@ -16,12 +16,16 @@ import {
   curbsideEvent,
   evidenceFor,
   mobileDropOffEvent,
+  modesFor,
   OFFICIAL_AREA_ID,
   OFFICIAL_PROVIDER_ID,
+  PROVENANCE,
   restoredSchedule,
   schedule,
   UNAVAILABLE_AREA_ID,
 } from '@/src/test/fixtures';
+import { seedSchedule } from '@/src/test/schedule-store';
+import { touchesStore } from '@/src/test/worker-world';
 import { createGateway, type Gateway } from './gateway';
 import {
   CURBSIDE_REMINDER_MESSAGE,
@@ -502,6 +506,27 @@ describe('showReminder', () => {
     expect(created.mock.calls).toHaveLength(1);
   });
 
+  it('never tells anyone to put out a category the source collects only at a drop-off, however it arrived', async () => {
+    // The stub hands the schedule over unvalidated, as a defect or a weaker build somewhere upstream would: this is
+    // the last check before an instruction is formed, and it holds on its own.
+    await withSelection({ visibleWasteTypes: ['paper', 'hazardous'] });
+
+    const created = watchNotifications();
+    const { gateway } = createStubGateway(
+      restoredSchedule({
+        events: [curbsideEvent('2026-03-10', 'hazardous'), curbsideEvent('2026-03-10')],
+      }),
+    );
+
+    await showReminder({ gateway, now: () => NOW });
+
+    expect(created.mock.calls).toHaveLength(1);
+    expect(optionsOf(created.mock.calls[0])).toMatchObject({
+      title: 'Morgen: Altpapier',
+      message: CURBSIDE_REMINDER_MESSAGE,
+    });
+  });
+
   it('names the same collection whichever order two same-day events arrive in', async () => {
     // More than one visible collection can fall on the reminder day. Taking the first match named whichever
     // waste type the response happened to list first, so two runs over the same data could announce different
@@ -511,7 +536,9 @@ describe('showReminder', () => {
     const paper = curbsideEvent('2026-03-10');
     const bio = curbsideEvent('2026-03-10', 'bio');
 
-    const forward = createStubGateway(restoredSchedule({ events: [paper, bio] }));
+    // Bio has to be declared: the reminder announces only what the source says it collects, and how.
+    const coverage = [...PROVENANCE.coverage, 'bio' as const];
+    const forward = createStubGateway(restoredSchedule({ events: [paper, bio], coverage }));
     const created = watchNotifications();
 
     await showReminder({ gateway: forward.gateway, now: () => NOW });
@@ -519,17 +546,21 @@ describe('showReminder', () => {
     const firstTitle = optionsOf(created.mock.calls[0])?.title;
 
     created.mockClear();
-    // The reminder announces one collection only once, so the record of it has to be cleared for the second run.
-    await fakeBrowser.storage.local.remove('last-reminder');
+    // The reminder announces one collection only once, so the record of it has to be cleared for the second run —
+    // and, since revision 3, this worker's memory of having submitted it.
+    // Both records of it since revision 4 (finding G): the per-area list and the legacy last morning.
+    await fakeBrowser.storage.local.remove(['last-reminder', 'shown-reminders']);
+    resetReminderMemory();
     await withSelection({ visibleWasteTypes: ['paper', 'bio'] });
 
-    const reversed = createStubGateway(restoredSchedule({ events: [bio, paper] }));
+    const reversed = createStubGateway(restoredSchedule({ events: [bio, paper], coverage }));
 
     await showReminder({ gateway: reversed.gateway, now: () => NOW });
 
     expect(optionsOf(created.mock.calls[0])?.title).toBe(firstTitle);
-    // `bio` sorts before `paper`, so the order is the shared one rather than the arrival order.
-    expect(firstTitle).toBe('Morgen: Biotonne');
+    // `bio` sorts before `paper`, so the order is the shared one rather than the arrival order. Both are
+    // named: two collections on one morning are two bins to put out.
+    expect(firstTitle).toBe('Morgen: Biotonne und Altpapier');
   });
 
   it('reads the schedule through the gateway rather than any provider', async () => {
@@ -541,7 +572,11 @@ describe('showReminder', () => {
 
     await showReminder({ gateway, now: () => NOW });
 
-    expect(restoreCachedSchedule).toHaveBeenCalledWith(SELECTION);
+    // Since revision 4 (finding E) the reminder asks the cache about its one day, not a 90-day window.
+    expect(restoreCachedSchedule).toHaveBeenCalledWith(SELECTION, undefined, {
+      daysAhead: 1,
+      at: NOW,
+    });
   });
 });
 
@@ -622,8 +657,10 @@ describe('showReminder without a usable cache', () => {
       validFrom: '2026-01-01',
       validTo: '2026-12-31',
       freshness: 'fresh',
-      coverage: { wasteTypes: ['paper'] },
+      coverage: { wasteTypes: ['paper'], collectionModes: modesFor(['paper']) },
       range,
+      periods: [{ ...range, state: 'fresh' }],
+      editions: [{ id: 'calendar-2026', retrievedAt: '2026-03-09T17:00:00.000Z' }],
     },
   });
 
@@ -727,7 +764,7 @@ describe('showReminder without a usable cache', () => {
     await withSelection();
 
     // Stored well beyond the retention window, so the read evicts it before the reminder sees it.
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -748,7 +785,7 @@ describe('showReminder without a usable cache', () => {
     await withSelection();
 
     // A perfectly valid entry, served for a window that ends before the day being reminded about.
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -814,7 +851,7 @@ describe('showReminder without a usable cache', () => {
   it('invalidates the cache and notifies nothing when the area is now unavailable', async () => {
     await withSelection();
 
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -945,7 +982,7 @@ describe('showReminder without a usable cache', () => {
     await withSelection();
 
     // The fast path: a covering cache answers without touching the network at all.
-    await writeCacheEntry({
+    await seedSchedule({
       origin: ORIGIN,
       providerId: OFFICIAL_PROVIDER_ID,
       serviceAreaId: OFFICIAL_AREA_ID,
@@ -1051,7 +1088,7 @@ describe('showReminder without a usable cache', () => {
      * the reminder and the catalogue would never be reached.
      */
     const seedRestorableEmptyCache = async (): Promise<void> => {
-      await writeCacheEntry({
+      await seedSchedule({
         origin: ORIGIN,
         providerId: OFFICIAL_PROVIDER_ID,
         serviceAreaId: OFFICIAL_AREA_ID,
@@ -1253,7 +1290,7 @@ describe('showReminder without a usable cache', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -1276,7 +1313,7 @@ describe('showReminder without a usable cache', () => {
        * selection was cleared so a reminder returns before it touches a cache at all. Either alone suffices.
        */
       await withSelection();
-      await writeCacheEntry({
+      await seedSchedule({
         origin: ORIGIN,
         providerId: OFFICIAL_PROVIDER_ID,
         serviceAreaId: OFFICIAL_AREA_ID,
@@ -1289,7 +1326,7 @@ describe('showReminder without a usable cache', () => {
       const write = store.set.bind(store);
 
       vi.spyOn(store, 'set').mockImplementation(async (items: Record<string, unknown>) => {
-        if ('schedule-cache' in items) {
+        if (touchesStore(items, 'schedule-cache')) {
           throw new Error('storage unavailable');
         }
 
@@ -1340,7 +1377,7 @@ describe('showReminder without a usable cache', () => {
        * cache. It produces none, because there is nothing left.
        */
       await withSelection();
-      await writeCacheEntry({
+      await seedSchedule({
         origin: ORIGIN,
         providerId: OFFICIAL_PROVIDER_ID,
         serviceAreaId: OFFICIAL_AREA_ID,
@@ -1658,7 +1695,9 @@ describe('the window a mobile-drop-off notification states', () => {
       [hazardous, electronics],
       [electronics, hazardous],
     ]) {
+      // A fresh worker each time: storage and, since revision 3, the memory of a submitted morning.
       fakeBrowser.reset();
+      resetReminderMemory();
       await withSelection({ visibleWasteTypes: ['hazardous', 'small_electronics'] });
 
       const { gateway } = createStubGateway(
@@ -1799,10 +1838,12 @@ describe('household bins in a reminder', () => {
   });
 
   /** Koblenz rules as the worker serves them, with the parity and one Vorverlegung that matters. */
-  const RULES = {
-    providerId: OFFICIAL_PROVIDER_ID,
-    cityId: 'koblenz',
+  const EDITION = {
+    editionId: 'koblenz-2026',
+    weekYear: 2026,
     coverage: { from: '2026-01-01', to: '2026-12-26' },
+    // The published table accounts for exactly the period the parity rule governs here.
+    replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
     parity: { even: 'bio' as const, odd: 'residual' as const },
     replacements: [{ nominalDate: '2026-03-30', actualDate: '2026-03-28', reason: 'Karfreitag' }],
     source: {
@@ -1814,7 +1855,6 @@ describe('household bins in a reminder', () => {
       timeZone: 'Europe/Berlin',
     },
     revision: '2026.1',
-    checkedAt: '2026-09-23T08:00:00.000Z',
     announcementsReviewedThrough: '2026-09-23',
     checks: {
       table: 'verified' as const,
@@ -1824,8 +1864,21 @@ describe('household bins in a reminder', () => {
     verification: 'verified' as const,
   };
 
+  const RULES = {
+    providerId: OFFICIAL_PROVIDER_ID,
+    cityId: 'koblenz',
+    editions: [EDITION],
+    checkedAt: '2026-09-23T08:00:00.000Z',
+  };
+
+  /** The same rules with that one edition replaced. */
+  const rulesWithEdition = (overrides: Partial<HouseholdRulesSummary['editions'][number]>) => ({
+    ...RULES,
+    editions: [{ ...EDITION, ...overrides }],
+  });
+
   /** Tuesday 2026-03-10 is the day after `NOW`, so Tuesday is this household's weekday. */
-  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, weekday: 2 };
+  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 2 };
 
   const settingsWith = async (
     household: HouseholdSetup | null,
@@ -1909,9 +1962,31 @@ describe('household bins in a reminder', () => {
   it('says nothing when the operator has published something other than the transcription', async () => {
     await settingsWith(HOUSEHOLD);
 
-    const { created } = await runWith({ ...RULES, verification: 'changed' });
+    const { created } = await runWith(rulesWithEdition({ verification: 'changed' }));
 
     // Exactly what the popup does with `changed`: the dates would be plausible and wrong.
+    expect(created).not.toHaveBeenCalled();
+    expect((await readSettings()).household).toEqual(HOUSEHOLD);
+  });
+
+  it('says nothing when two editions disagree about the operator’s time zone', async () => {
+    await settingsWith(HOUSEHOLD);
+
+    // Which zone is right decides which calendar day is being reminded about. Picking one would be a
+    // guess, and an unprompted message naming a day somebody should act on must never be a guess.
+    const { created } = await runWith({
+      ...RULES,
+      editions: [
+        EDITION,
+        {
+          ...EDITION,
+          editionId: 'koblenz-2027',
+          weekYear: 2027,
+          source: { ...EDITION.source, timeZone: 'Europe/Lisbon' },
+        },
+      ],
+    });
+
     expect(created).not.toHaveBeenCalled();
     expect((await readSettings()).household).toEqual(HOUSEHOLD);
   });
@@ -1921,8 +1996,10 @@ describe('household bins in a reminder', () => {
 
     // Coverage that ended before the day being reminded about: an expired transcription.
     const { created } = await runWith({
-      ...RULES,
-      coverage: { from: '2026-01-01', to: '2026-02-01' },
+      ...rulesWithEdition({
+        coverage: { from: '2026-01-01', to: '2026-02-01' },
+        replacementAuthority: { from: '2026-01-01', to: '2026-02-01' },
+      }),
     });
 
     expect(created).not.toHaveBeenCalled();
@@ -2019,27 +2096,35 @@ describe('settings replaced while a reminder is in flight', () => {
     vi.restoreAllMocks();
   });
 
-  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, weekday: 2 };
+  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 2 };
 
   const RULES: HouseholdRulesSummary = {
     providerId: OFFICIAL_PROVIDER_ID,
     cityId: 'koblenz',
-    coverage: { from: '2026-01-01', to: '2026-12-26' },
-    parity: { even: 'bio', odd: 'residual' },
-    replacements: [],
-    source: {
-      name: 'Kommunaler Servicebetrieb',
-      attribution: 'Kommunaler Servicebetrieb, Koblenz',
-      landingPageUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
-      replacementsSourceUrl: 'https://servicebetrieb.koblenz.de/downloads/x.jpg',
-      parityRuleSourceUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
-      timeZone: 'Europe/Berlin',
-    },
-    revision: '2026.1',
     checkedAt: '2026-09-23T08:00:00.000Z',
-    announcementsReviewedThrough: '2026-09-23',
-    checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
-    verification: 'verified',
+    editions: [
+      {
+        editionId: 'koblenz-2026',
+        weekYear: 2026,
+        coverage: { from: '2026-01-01', to: '2026-12-26' },
+        replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
+        parity: { even: 'bio', odd: 'residual' },
+        replacements: [],
+        source: {
+          name: 'Kommunaler Servicebetrieb',
+          attribution: 'Kommunaler Servicebetrieb, Koblenz',
+          landingPageUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+          replacementsSourceUrl: 'https://servicebetrieb.koblenz.de/downloads/x.jpg',
+          parityRuleSourceUrl:
+            'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+          timeZone: 'Europe/Berlin',
+        },
+        revision: '2026.1',
+        announcementsReviewedThrough: '2026-09-23',
+        checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
+        verification: 'verified',
+      },
+    ],
   };
 
   /** The settings every run below starts from: this district, this household, both bins visible. */
@@ -2093,6 +2178,20 @@ describe('settings replaced while a reminder is in flight', () => {
 
     expect(outcome.outcome).toBe('persisted');
   };
+
+  it.each(['grey', 'unsure', null] as const)(
+    'withdraws a calculated alarm on profile change to %s',
+    async (profile) => {
+      const { created } = await interrupt(
+        save({
+          ...started,
+          visibleWasteTypes: [...started.visibleWasteTypes],
+          household: { ...HOUSEHOLD, profile },
+        }),
+      );
+      expect(created).not.toHaveBeenCalled();
+    },
+  );
 
   it('says nothing when the household bins are switched off mid-flight', async () => {
     const { created } = await interrupt(
@@ -2237,27 +2336,35 @@ describe('one notification per morning across settings changes', () => {
     vi.restoreAllMocks();
   });
 
-  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, weekday: 2 };
+  const HOUSEHOLD: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 2 };
 
   const RULES: HouseholdRulesSummary = {
     providerId: OFFICIAL_PROVIDER_ID,
     cityId: 'koblenz',
-    coverage: { from: '2026-01-01', to: '2026-12-26' },
-    parity: { even: 'bio', odd: 'residual' },
-    replacements: [],
-    source: {
-      name: 'Kommunaler Servicebetrieb',
-      attribution: 'Kommunaler Servicebetrieb, Koblenz',
-      landingPageUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
-      replacementsSourceUrl: 'https://servicebetrieb.koblenz.de/downloads/x.jpg',
-      parityRuleSourceUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
-      timeZone: 'Europe/Berlin',
-    },
-    revision: '2026.1',
     checkedAt: '2026-09-23T08:00:00.000Z',
-    announcementsReviewedThrough: '2026-09-23',
-    checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
-    verification: 'verified',
+    editions: [
+      {
+        editionId: 'koblenz-2026',
+        weekYear: 2026,
+        coverage: { from: '2026-01-01', to: '2026-12-26' },
+        replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
+        parity: { even: 'bio', odd: 'residual' },
+        replacements: [],
+        source: {
+          name: 'Kommunaler Servicebetrieb',
+          attribution: 'Kommunaler Servicebetrieb, Koblenz',
+          landingPageUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+          replacementsSourceUrl: 'https://servicebetrieb.koblenz.de/downloads/x.jpg',
+          parityRuleSourceUrl:
+            'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+          timeZone: 'Europe/Berlin',
+        },
+        revision: '2026.1',
+        announcementsReviewedThrough: '2026-09-23',
+        checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
+        verification: 'verified',
+      },
+    ],
   };
 
   const settingsWith = async (household: HouseholdSetup | null) => {
@@ -2316,9 +2423,296 @@ describe('one notification per morning across settings changes', () => {
     expect(await run(created)).toBe(1);
     expect(await run(created)).toBe(1);
 
-    // What the browser probe actually did between its two deliveries, made explicit.
-    await browser.storage.local.remove('last-reminder');
+    // What the browser probe actually did between its two deliveries, made explicit — both records of the morning
+    // since revision 4 (finding G): the per-area list and the legacy last morning.
+    await browser.storage.local.remove(['last-reminder', 'shown-reminders']);
+
+    /*
+     * Changed in revision 3 of Phase 3 (finding 7): the worker that submitted the morning remembers it in memory, so
+     * a lost record no longer brings it back in that worker. A restarted worker has only the record to go by.
+     */
+    expect(await run(created)).toBe(1);
+
+    resetReminderMemory();
 
     expect(await run(created)).toBe(2);
+  });
+});
+
+/**
+ * The rollover, in the path where being wrong costs the most.
+ *
+ * A notification is unprompted and tells somebody to put a bin outside tomorrow. On 2027-01-01 the
+ * outgoing edition's parity rule is intact and says "Restabfall" — and it is wrong, because the
+ * operator moved that route to the Saturday and said so only in the **arriving** year's table. A
+ * reminder built from the parity rule alone would announce an ordinary collection on New Year's Day.
+ *
+ * So the test is about the evidence, not the date: with the arriving table missing, nothing is sent;
+ * with it present and verified, the moved date is.
+ */
+describe('household reminders across the year boundary', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const SOURCE = {
+    name: 'Kommunaler Servicebetrieb',
+    attribution: 'Kommunaler Servicebetrieb, Koblenz',
+    landingPageUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+    replacementsSourceUrl: 'https://servicebetrieb.koblenz.de/downloads/2026.jpg',
+    parityRuleSourceUrl: 'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine/',
+    timeZone: 'Europe/Berlin',
+  };
+
+  /** Governs ISO 2026-W53, whose days fall in January. Its own table stops in December. */
+  const OUTGOING: HouseholdRulesSummary['editions'][number] = {
+    editionId: 'koblenz-2026',
+    weekYear: 2026,
+    coverage: { from: '2026-01-01', to: '2027-01-03' },
+    replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
+    parity: { even: 'bio', odd: 'residual' },
+    replacements: [],
+    source: SOURCE,
+    revision: '2026.2',
+    announcementsReviewedThrough: '2026-09-23',
+    checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
+    verification: 'verified',
+  };
+
+  /** Publishes the row that moves New Year's Day, for a week the outgoing edition governs. */
+  const ARRIVING: HouseholdRulesSummary['editions'][number] = {
+    ...OUTGOING,
+    editionId: 'koblenz-2027',
+    weekYear: 2027,
+    coverage: { from: '2027-01-04', to: '2027-12-26' },
+    replacementAuthority: { from: '2026-12-26', to: '2027-12-26' },
+    parity: { even: 'residual', odd: 'bio' },
+    replacements: [{ nominalDate: '2027-01-01', actualDate: '2027-01-02', reason: 'Neujahr' }],
+    revision: '2027.1',
+    source: { ...SOURCE, replacementsSourceUrl: 'https://servicebetrieb.koblenz.de/x/2027.png' },
+  };
+
+  const rulesOf = (
+    ...editions: readonly HouseholdRulesSummary['editions'][number][]
+  ): HouseholdRulesSummary => ({
+    providerId: OFFICIAL_PROVIDER_ID,
+    cityId: 'koblenz',
+    editions: [...editions],
+    checkedAt: '2026-12-18T08:00:00.000Z',
+  });
+
+  /** The Friday route: the one the operator actually moves at New Year. */
+  const FRIDAY: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 5 };
+
+  /** The options of the first notification, found by shape like the module helper above. */
+  const firstOptions = (created: ReturnType<typeof watchNotifications>) =>
+    optionsOf(created.mock.calls[0]) as { readonly title?: string } | undefined;
+
+  const remindOn = async (now: Date, rules: HouseholdRulesSummary) => {
+    const { gateway, getHouseholdRules } = createStubGateway(null);
+
+    getHouseholdRules.mockResolvedValue({ ok: true, data: rules });
+
+    const created = watchNotifications();
+
+    await showReminder({ gateway, now: () => now });
+
+    return created;
+  };
+
+  const settingsFor = async (household: HouseholdSetup) => {
+    await writeSettings({
+      ...defaultSettings,
+      selection: SELECTION,
+      visibleWasteTypes: ['paper', 'bio', 'residual'],
+      household,
+    });
+  };
+
+  /** 2026-12-31 in Europe/Berlin, so `reminderDaysBefore: 1` asks about 2027-01-01. */
+  const NEW_YEARS_EVE = new Date('2026-12-31T12:00:00.000Z');
+  /** 2027-01-01 in Europe/Berlin, so the day being asked about is 2027-01-02. */
+  const NEW_YEARS_DAY = new Date('2027-01-01T12:00:00.000Z');
+
+  /**
+   * A reminder asks about exactly one day, which is the narrowest query the product makes.
+   *
+   * The calculation used to scope its search to the part of the requested range the evidence covered,
+   * so a collection the operator had moved *into* a single day from a nominal date outside it was
+   * found by a month-long query and missed by the one-day query a reminder makes. A date visible on
+   * the schedule that can never produce a reminder is the worst shape that defect can take.
+   */
+  const DISTANT: HouseholdRulesSummary['editions'][number] = {
+    ...OUTGOING,
+    editionId: 'koblenz-2028',
+    weekYear: 2028,
+    coverage: { from: '2028-01-03', to: '2028-12-31' },
+    replacementAuthority: { from: '2028-01-03', to: '2028-12-31' },
+    parity: { even: 'residual', odd: 'bio' },
+    replacements: [{ nominalDate: '2028-01-03', actualDate: '2028-01-01', reason: 'Neujahr' }],
+    revision: '2028.1',
+  };
+
+  const MONDAY: HouseholdSetup = { ...SELECTION, profile: 'both' as const, weekday: 1 };
+
+  // The Monday collection exists on Saturday only by authority of the holiday table.
+  it.each([
+    [1, 'verified', 'verified', 'Morgen: Biotonne'],
+    [1, 'changed', 'verified', null],
+    [6, 'verified', 'verified', 'Morgen: Restabfall'],
+    [6, 'verified', 'changed', null],
+  ] as const)(
+    'checks the Dec 19 reminder for weekday %i with link %s and rule %s',
+    async (weekday, tableLink, parityRule, title) => {
+      await settingsFor({ ...SELECTION, profile: 'both', weekday });
+      const created = await remindOn(
+        new Date('2026-12-18T18:00:00Z'),
+        rulesOf(
+          {
+            ...OUTGOING,
+            replacements: [
+              { nominalDate: '2026-12-21', actualDate: '2026-12-19', reason: 'Weihnachten I' },
+            ],
+            checks: { ...OUTGOING.checks, tableLink, parityRule },
+            verification: title === null ? 'changed' : 'verified',
+          },
+          ARRIVING,
+        ),
+      );
+      if (title === null) {
+        expect(created).not.toHaveBeenCalled();
+      } else {
+        expect(created).toHaveBeenCalledTimes(1);
+        expect(created.mock.calls[0]?.[0]).toBe('koblenz-stadtmitte:2026-12-19');
+        expect(firstOptions(created)?.title).toBe(title);
+      }
+    },
+  );
+
+  it('reminds about a collection moved onto a day outside the edition\u2019s own coverage', async () => {
+    await settingsFor(MONDAY);
+
+    // 2027-12-31 in Europe/Berlin, so `reminderDaysBefore: 1` asks about 2028-01-01.
+    const created = await remindOn(
+      new Date('2027-12-31T12:00:00.000Z'),
+      rulesOf(OUTGOING, DISTANT),
+    );
+
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(firstOptions(created)?.title).toBe('Morgen: Biotonne');
+  });
+
+  it('still announces nothing for the nominal date the collection was moved off', async () => {
+    await settingsFor(MONDAY);
+
+    // Asks about Monday 2028-01-03, whose collection happens on the Saturday before.
+    const created = await remindOn(
+      new Date('2028-01-02T12:00:00.000Z'),
+      rulesOf(OUTGOING, DISTANT),
+    );
+
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it('announces nothing inside the gap itself', async () => {
+    await settingsFor(MONDAY);
+
+    const created = await remindOn(
+      new Date('2027-05-02T12:00:00.000Z'),
+      rulesOf(OUTGOING, DISTANT),
+    );
+
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it('never announces an ordinary collection on New Year’s Day when the arriving table is missing', async () => {
+    await settingsFor(FRIDAY);
+
+    const created = await remindOn(NEW_YEARS_EVE, rulesOf(OUTGOING));
+
+    /*
+     * The parity rule covering 2027-01-01 is present and verified. Only the table saying whether the
+     * operator moves it is missing, and that is enough: nothing is known about that day.
+     */
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it('says nothing about the day the collection was moved to, either, while the table is missing', async () => {
+    await settingsFor(FRIDAY);
+
+    const created = await remindOn(NEW_YEARS_DAY, rulesOf(OUTGOING));
+
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it('reminds about the moved date once the arriving table is there and verified', async () => {
+    await settingsFor(FRIDAY);
+
+    const created = await remindOn(NEW_YEARS_DAY, rulesOf(OUTGOING, ARRIVING));
+
+    // Nominal Friday 2027-01-01 is ISO 2026-W53, odd under the outgoing parity: Restabfall, on the 2nd.
+    expect(created).toHaveBeenCalledOnce();
+    expect(firstOptions(created)?.title).toBe('Morgen: Restabfall');
+  });
+
+  it('does not remind about the nominal date when the arriving table has moved it', async () => {
+    await settingsFor(FRIDAY);
+
+    const created = await remindOn(NEW_YEARS_EVE, rulesOf(OUTGOING, ARRIVING));
+
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it('withholds the straddling week when the arriving table has changed', async () => {
+    await settingsFor({ ...SELECTION, profile: 'both' as const, weekday: 1 });
+
+    const created = await remindOn(
+      // 2026-12-27 in Berlin, so the day asked about is Monday 2026-12-28.
+      new Date('2026-12-27T12:00:00.000Z'),
+      rulesOf(OUTGOING, { ...ARRIVING, verification: 'changed' }),
+    );
+
+    /*
+     * Monday 2026-12-28 takes its bin from the intact outgoing edition, but the only document stating
+     * that the operator leaves that week alone is the table that has moved on.
+     */
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it('keeps reminding about a week the outgoing table does account for', async () => {
+    await settingsFor({ ...SELECTION, profile: 'both' as const, weekday: 1 });
+
+    const created = await remindOn(
+      // 2026-12-13 in Berlin, so the day asked about is Monday 2026-12-14.
+      new Date('2026-12-13T12:00:00.000Z'),
+      rulesOf(OUTGOING, { ...ARRIVING, verification: 'changed' }),
+    );
+
+    // ISO 2026-W51 is odd: Restabfall, and nothing about it depends on the arriving table.
+    expect(created).toHaveBeenCalledOnce();
+    expect(firstOptions(created)?.title).toBe('Morgen: Restabfall');
+  });
+
+  it('withholds the calculated bins without silencing the official schedule', async () => {
+    await settingsFor(FRIDAY);
+
+    const { gateway, getHouseholdRules, restoreCachedSchedule } = createStubGateway(null);
+
+    getHouseholdRules.mockResolvedValue({ ok: true, data: rulesOf(OUTGOING) });
+    restoreCachedSchedule.mockResolvedValue(
+      restoredSchedule({
+        events: [curbsideEvent('2027-01-01')],
+        displayRange: { from: '2026-12-01', to: '2027-01-31' },
+        requestedRange: { from: '2026-12-01', to: '2027-01-31' },
+      }),
+    );
+
+    const created = watchNotifications();
+
+    await showReminder({ gateway, now: () => NEW_YEARS_EVE });
+
+    // The official collection is retrieved, not calculated: the missing table says nothing about it.
+    expect(created).toHaveBeenCalledOnce();
+    expect(firstOptions(created)?.title).toContain('Altpapier');
   });
 });

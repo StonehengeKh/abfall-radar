@@ -61,11 +61,24 @@ describe('bounded retrieval success paths', () => {
 
   it('resolves a relative Location against the current target', async () => {
     const { promise } = retrieve([
-      { status: 302, location: '/other/path.ics' },
+      { status: 302, location: `${CALENDAR_PATH}?session=abc` },
       { body: 'CALENDAR' },
     ]);
 
     await expect(promise).resolves.toBe('CALENDAR');
+  });
+
+  it.each([
+    ['another path on the approved origin', '/other/path.ics'],
+    [
+      'the next edition of the same area',
+      '/abfallwirtschaft/entsorgungstermine-digital/entsorgungstermine-2027-digital/stadtmitte-2027.ics',
+    ],
+    ['the same file name in another directory', `/elsewhere${CALENDAR_PATH}`],
+  ])('refuses a redirect to %s', async (_name, location) => {
+    const { promise } = retrieve([{ status: 302, location }, { body: 'CALENDAR' }]);
+
+    await expect(promise).rejects.toMatchObject({ reason: 'redirect-off-path' });
   });
 });
 

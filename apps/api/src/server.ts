@@ -1,5 +1,6 @@
 import { buildApp } from './app';
 import { loadEnv, toAppConfig } from './config/env';
+import { sourceConfig } from './sources/config';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -7,7 +8,7 @@ const SHUTDOWN_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
 const env = (() => {
   try {
-    return loadEnv(process.env);
+    return { ...loadEnv(process.env), ...sourceConfig(process.env) };
   } catch (error) {
     // The logger is not available yet, so report the actionable message and stop before Fastify is
     // constructed rather than starting with an unusable configuration.
@@ -16,7 +17,11 @@ const env = (() => {
   }
 })();
 
-const app = await buildApp(toAppConfig(env));
+const app = await buildApp({
+  ...toAppConfig(env),
+  ...('sourceReadsPerSecond' in env ? { sourceReadsPerSecond: env.sourceReadsPerSecond } : {}),
+  ...(env.sourceReadUrl ? { sourceReadUrl: env.sourceReadUrl } : {}),
+});
 
 let shuttingDown = false;
 

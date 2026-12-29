@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing';
@@ -2509,13 +2509,15 @@ describe('provenance for calculated household collections', () => {
   const HOUSEHOLD = {
     providerId: OFFICIAL_PROVIDER_ID,
     serviceAreaId: OFFICIAL_AREA_ID,
+    profile: 'both' as const,
     weekday: 2 as const,
   };
 
-  const RULES = {
-    providerId: OFFICIAL_PROVIDER_ID,
-    cityId: OFFICIAL_CITY_ID,
+  const EDITION = {
+    editionId: 'koblenz-2026',
+    weekYear: 2026,
     coverage: { from: '2026-01-01', to: '2026-12-26' },
+    replacementAuthority: { from: '2026-01-01', to: '2026-12-26' },
     parity: { even: 'bio', odd: 'residual' },
     replacements: [],
     source: {
@@ -2527,15 +2529,21 @@ describe('provenance for calculated household collections', () => {
       timeZone: 'Europe/Berlin',
     },
     revision: '2026.1',
-    checkedAt: '2026-09-23T08:00:00.000Z',
     announcementsReviewedThrough: '2026-09-20',
     checks: { table: 'verified', parityRule: 'verified', tableLink: 'verified' },
     verification: 'verified',
   };
 
+  const RULES = {
+    providerId: OFFICIAL_PROVIDER_ID,
+    cityId: OFFICIAL_CITY_ID,
+    editions: [EDITION],
+    checkedAt: '2026-09-23T08:00:00.000Z',
+  };
+
   /** The bins on, the rules verified, the dates therefore shown: the ordinary successful reading. */
   const showVerified = async (
-    overrides: Partial<typeof RULES> = {},
+    overrides: Partial<typeof EDITION> = {},
     settings: Partial<AppSettings> = {},
   ) => {
     await writeSettings({
@@ -2546,7 +2554,12 @@ describe('provenance for calculated household collections', () => {
     });
 
     stubWorker({
-      answers: { get_household_rules: { ok: true, data: { ...RULES, ...overrides } } },
+      answers: {
+        get_household_rules: {
+          ok: true,
+          data: { ...RULES, editions: [{ ...EDITION, ...overrides }] },
+        },
+      },
     });
 
     render(<App />);
@@ -2617,5 +2630,314 @@ describe('provenance for calculated household collections', () => {
 
     // No rules were read, so there is no check and no review to describe.
     expect(screen.queryByTestId('household-provenance')).not.toBeInTheDocument();
+  });
+
+  /**
+   * Where the calculated dates came from, followable.
+   *
+   * The popup linked the official calendar's source and nothing else, which left the dates carrying
+   * the most qualifications as the only ones nobody could check against the document behind them.
+   */
+  it('links the published table behind the edition the dates rest on', async () => {
+    await showVerified();
+
+    const sources = screen.getByTestId('household-sources');
+    const link = within(sources).getByRole('link', { name: /2026/ });
+
+    expect(link).toHaveAttribute('href', 'https://servicebetrieb.koblenz.de/downloads/x.jpg');
+    expect(link).toHaveAttribute('rel', 'noreferrer noopener');
+    expect(link).toHaveAttribute('target', '_blank');
+  });
+
+  it.each([
+    ['en' as const, /published 2026 rules/i],
+    ['uk' as const, /2026/],
+    ['ru' as const, /2026/],
+  ])('labels the table link in %s', async (locale, label) => {
+    await showVerified({}, { locale });
+
+    expect(
+      within(screen.getByTestId('household-sources')).getByRole('link', { name: label }),
+    ).toBeInTheDocument();
+  });
+
+  /**
+   * A withheld period a reader can act on.
+   *
+   * The intact dates are on screen beside this line, so naming no days leaves somebody unable to tell
+   * which of the dates in front of them the warning is about.
+   */
+  it('names the days a withheld period covers', async () => {
+    await writeSettings({
+      ...STORED,
+      visibleWasteTypes: ['paper', 'bio', 'residual'],
+      household: HOUSEHOLD,
+    });
+
+    stubWorker({
+      answers: {
+        get_household_rules: {
+          ok: true,
+          data: {
+            ...RULES,
+            editions: [{ ...EDITION, verification: 'changed' as const }],
+          },
+        },
+      },
+    });
+
+    render(<App />);
+
+    const notices = await screen.findByTestId('household-notices');
+
+    expect(notices).toHaveTextContent('Der Betrieb hat die Regeln geändert');
+    // The days themselves, so the warning can be matched against the dates on screen.
+    expect(notices).toHaveTextContent('03.03.2026');
+    expect(notices).toHaveTextContent('26.05.2026');
+  });
+
+  /**
+   * A popup window that falls entirely inside a hole in the published record.
+   *
+   * The notice was chosen from a verdict over the covered periods, and there are none — so it was
+   * vacuously "this is the end of publication", stated to somebody while the same operator had a
+   * later table out.
+   */
+  const insideAGap = async (locale: AppSettings['locale'] = 'de') => {
+    await writeSettings({
+      ...STORED,
+      locale,
+      visibleWasteTypes: ['paper', 'bio', 'residual'],
+      household: HOUSEHOLD,
+    });
+
+    stubWorker({
+      answers: {
+        get_household_rules: {
+          ok: true,
+          data: {
+            ...RULES,
+            editions: [
+              {
+                ...EDITION,
+                coverage: { from: '2026-01-01', to: '2026-02-28' },
+                replacementAuthority: { from: '2026-01-01', to: '2026-02-28' },
+              },
+              {
+                ...EDITION,
+                editionId: 'koblenz-2027',
+                weekYear: 2027,
+                coverage: { from: '2027-01-04', to: '2027-12-26' },
+                replacementAuthority: { from: '2027-01-04', to: '2027-12-26' },
+                revision: '2027.1',
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    render(<App />);
+
+    return screen.findByTestId('household-notices');
+  };
+
+  /**
+   * The horizon sentence names the end of the record, not the end of its first contiguous run.
+   *
+   * With a 2025 edition that stopped in December and a healthy 2026 one, the popup used to say
+   * "calculated to 20.12.2025, nothing published beyond that" while rendering 2026 dates underneath.
+   */
+  const pastTheRecord = async (locale: AppSettings['locale'] = 'de') => {
+    await writeSettings({
+      ...STORED,
+      locale,
+      visibleWasteTypes: ['paper', 'bio', 'residual'],
+      household: HOUSEHOLD,
+    });
+
+    stubWorker({
+      answers: {
+        get_household_rules: {
+          ok: true,
+          data: {
+            ...RULES,
+            editions: [
+              {
+                ...EDITION,
+                editionId: 'koblenz-2025',
+                weekYear: 2025,
+                coverage: { from: '2025-01-01', to: '2025-12-20' },
+                replacementAuthority: { from: '2025-01-01', to: '2025-12-20' },
+                revision: '2025.1',
+              },
+              {
+                ...EDITION,
+                coverage: { from: '2026-01-01', to: '2026-02-28' },
+                replacementAuthority: { from: '2026-01-01', to: '2026-02-28' },
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    render(<App />);
+
+    return screen.findByTestId('household-notices');
+  };
+
+  it('names the end of the published record, not the end of its first run', async () => {
+    const notices = await pastTheRecord();
+
+    expect(notices).toHaveTextContent('Berechnet bis 28.02.2026');
+    expect(notices).not.toHaveTextContent('20.12.2025');
+  });
+
+  /**
+   * A gap the operator moves a collection into.
+   *
+   * The popup's window shows the landing date, so "no dates are calculated for that period" would be
+   * contradicted by the row beside it.
+   */
+  const gapReceivingACollection = async (locale: AppSettings['locale'] = 'de') => {
+    await writeSettings({
+      ...STORED,
+      locale,
+      visibleWasteTypes: ['paper', 'bio', 'residual'],
+      household: { ...HOUSEHOLD, weekday: 3 as const },
+    });
+
+    stubWorker({
+      answers: {
+        get_household_rules: {
+          ok: true,
+          data: {
+            ...RULES,
+            editions: [
+              {
+                ...EDITION,
+                coverage: { from: '2026-01-01', to: '2026-03-20' },
+                replacementAuthority: { from: '2026-01-01', to: '2026-03-20' },
+                // Wednesday 2026-03-18 is collected a week later, past where this table stops.
+                replacements: [
+                  { nominalDate: '2026-03-18', actualDate: '2026-03-25', reason: 'Ostern' },
+                ],
+              },
+              {
+                ...EDITION,
+                editionId: 'koblenz-2027',
+                weekYear: 2027,
+                coverage: { from: '2027-01-04', to: '2027-12-26' },
+                replacementAuthority: { from: '2027-01-04', to: '2027-12-26' },
+                parity: { even: 'residual', odd: 'bio' },
+                replacements: [],
+                revision: '2027.1',
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    render(<App />);
+
+    return screen.findByTestId('household-notices');
+  };
+
+  it('does not deny a collection the operator moved into an uncovered period', async () => {
+    const notices = await gapReceivingACollection();
+
+    expect(notices).toHaveTextContent('Berechnet werden nur Termine');
+    expect(notices).not.toHaveTextContent('werden keine Termine berechnet');
+  });
+
+  it.each([
+    ['en', 'Only collections the operator has expressly moved into it'],
+    ['uk', 'Обчислюються лише вивезення'],
+    ['ru', 'Рассчитываются только вывозы'],
+  ] as const)('words that in %s', async (locale, fragment) => {
+    expect(await gapReceivingACollection(locale)).toHaveTextContent(fragment);
+  });
+
+  /**
+   * The same moved collection, with nothing published after the table it came from.
+   *
+   * The period is now past the end of the record rather than between two tables, and both facts still
+   * hold: coverage stops on 20.03.2026, and a verified collection happens on 25.03.2026. The popup
+   * printed "the operator has not published holiday changes beyond that yet" on the same screen as the
+   * row for the 25th.
+   */
+  const horizonReceivingACollection = async (locale: AppSettings['locale'] = 'de') => {
+    await writeSettings({
+      ...STORED,
+      locale,
+      visibleWasteTypes: ['paper', 'bio', 'residual'],
+      household: { ...HOUSEHOLD, weekday: 3 as const },
+    });
+
+    stubWorker({
+      answers: {
+        get_household_rules: {
+          ok: true,
+          data: {
+            ...RULES,
+            editions: [
+              {
+                ...EDITION,
+                coverage: { from: '2026-01-01', to: '2026-03-20' },
+                replacementAuthority: { from: '2026-01-01', to: '2026-03-20' },
+                // Wednesday 2026-03-18 is collected a week later, past where this table stops.
+                replacements: [
+                  { nominalDate: '2026-03-18', actualDate: '2026-03-25', reason: 'Ostern' },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    render(<App />);
+
+    return screen.findByTestId('household-notices');
+  };
+
+  it('does not deny a collection the operator moved past the end of the record', async () => {
+    const notices = await horizonReceivingACollection();
+
+    // The record still ends where it ends.
+    expect(notices).toHaveTextContent('Berechnet bis 20.03.2026');
+    expect(notices).toHaveTextContent('Danach werden nur Termine berechnet');
+    expect(notices).not.toHaveTextContent('noch keine Feiertagsverlegungen veröffentlicht');
+  });
+
+  it('shows the moved collection on the same screen as that sentence', async () => {
+    await horizonReceivingACollection();
+
+    expect(await screen.findByText('25.03.2026')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['en', 'only collections the operator has expressly moved there'],
+    ['uk', 'Після цієї дати обчислюються лише вивезення'],
+    ['ru', 'После этой даты рассчитываются только вывозы'],
+  ] as const)('words the horizon that receives it in %s', async (locale, fragment) => {
+    expect(await horizonReceivingACollection(locale)).toHaveTextContent(fragment);
+  });
+
+  it('describes a window inside a gap as a gap rather than the publication horizon', async () => {
+    const notices = await insideAGap();
+
+    expect(notices).toHaveTextContent('liegen keine veröffentlichten Regeln vor');
+    expect(notices).not.toHaveTextContent('Berechnet bis');
+  });
+
+  it.each([
+    ['en', 'No published rules cover'],
+    ['uk', 'немає опублікованих правил'],
+    ['ru', 'нет опубликованных правил'],
+  ] as const)('words that gap in %s', async (locale, fragment) => {
+    expect(await insideAGap(locale)).toHaveTextContent(fragment);
   });
 });

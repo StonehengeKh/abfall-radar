@@ -6,6 +6,8 @@ import type {
   ProviderListResponse,
   ServiceAreaListResponse,
 } from '@abfall-radar/api-client';
+import { collapseIdentities } from '@abfall-radar/domain';
+import { servedCoverageOf } from '@abfall-radar/schedule-format';
 import {
   CACHE_STORAGE_UNAVAILABLE,
   type CitySummary,
@@ -19,7 +21,7 @@ import {
   isSettingsRequest,
   type ProviderSummary,
   type RestoredSchedulePayload,
-  type SchedulePayload,
+  SchedulePayloadSchema,
   SETTINGS_STORAGE_UNAVAILABLE,
   SETTINGS_UNSUPPORTED_VERSION,
   type ServiceAreaSummary,
@@ -27,20 +29,25 @@ import {
   UNSUPPORTED_MESSAGE,
 } from '@/src/messaging/contract';
 import type { SourceWindow } from '@/src/schedule/capability';
-import { deriveTargetRange, intersectRanges, isWithinRange } from '@/src/schedule/schedule-range';
+import type { UncoveredPeriod } from '@/src/schedule/coverage-periods';
 import {
-  evictCacheEntry,
-  readCacheEntry,
-  type ScheduleCacheEntry,
+  addCalendarDays,
+  deriveLocalDate,
+  deriveTargetRange,
+  intersectRanges,
+  isWithinRange,
+} from '@/src/schedule/schedule-range';
+import {
+  type HeldScheduleReader,
+  isWithdrawnHere,
+  type Knowledge,
+  readSchedule,
+  recordAnswer,
+  type ScheduleAnswer,
   toCacheKey,
-  writeCacheEntry,
+  withdrawSchedule,
 } from '@/src/storage/schedule-cache';
-import {
-  clearScheduleInvalidation,
-  isScheduleInvalidated,
-  markScheduleInvalidated,
-  scheduleInvalidationToken,
-} from '@/src/storage/schedule-tombstone';
+import { calendarOf, needsCoveringRead, project, remains } from '@/src/storage/schedule-knowledge';
 import { type AppSettings, SETTINGS_SCHEMA_VERSION } from '@/src/storage/settings';
 import {
   invalidateSelectionIfMatches,
@@ -50,6 +57,7 @@ import {
   readSettingsState,
   UnsupportedSettingsVersionError,
 } from '@/src/storage/settings-repository';
+import { advanceWithdrawalEpoch, noteWithdrawalStatus } from '@/src/storage/withdrawal-epoch';
 import {
   consoleGatewayLogger,
   type GatewayLogger,
@@ -88,6 +96,12 @@ export type GatewayResult<Data> =
   | { readonly ok: true; readonly data: Data }
   | { readonly ok: false; readonly failure: GatewayFailure };
 
+/** One source-local day, relative to an instant: what the reminder asks the cache about. */
+export interface ScheduleDayRequest {
+  readonly daysAhead: number;
+  readonly at: Date;
+}
+
 export interface Gateway {
   /** The untrusted entry point: an inbound message of unknown shape, answered with an envelope. */
   handle(message: unknown): Promise<GatewayResponse>;
@@ -113,6 +127,7 @@ export interface Gateway {
     readonly serviceAreaId: string;
     readonly from: string;
     readonly to: string;
+    readonly browse?: true | undefined;
   }): Promise<GatewayResult<CollectionEventsPayload>>;
   /**
    * The same local restore, typed, for callers inside the worker.
@@ -120,10 +135,23 @@ export interface Gateway {
    * The reminder path uses this rather than `handle`, so it reads a `RestoredSchedulePayload` directly
    * instead of narrowing a union of every envelope the message boundary can carry.
    */
-  restoreCachedSchedule(parts: {
-    readonly providerId: string;
-    readonly serviceAreaId: string;
-  }): Promise<RestoredSchedulePayload | null>;
+  restoreCachedSchedule(
+    parts: {
+      readonly providerId: string;
+      readonly serviceAreaId: string;
+    },
+    /**
+     * For a caller that already holds the cache (`holdingCache`): the reader that hold provides, so the restore
+     * runs inside it instead of waiting behind it. Every other check is the same.
+     */
+    held?: HeldScheduleReader,
+    /**
+     * Restores **one day** instead of the 90-day window: the day `daysAhead` after the source-local today at `at`, in
+     * the entry's own zone. The reminder asks this, so a day beyond a disputed or unreadable one is still answered for
+     * (closure review of revision 3, finding E). `null` unless that day itself was read.
+     */
+    day?: ScheduleDayRequest,
+  ): Promise<RestoredSchedulePayload | null>;
   /**
    * Drops the cached schedule for one area, keyed by the configured origin.
    *
@@ -150,12 +178,18 @@ export const toGatewayFailure = (failure: ApiFailure): GatewayFailure => {
         operation: failure.operation,
         status: failure.status,
         code: failure.code,
+        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
         requestId: failure.requestId,
       };
     case 'timeout':
       return { kind: 'timeout', operation: failure.operation, timeoutMs: failure.timeoutMs };
     case 'invalid_response':
-      return { kind: 'invalid_response', operation: failure.operation, status: failure.status };
+      return {
+        kind: 'invalid_response',
+        operation: failure.operation,
+        status: failure.status,
+        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+      };
     case 'network':
       return { kind: 'network', operation: failure.operation };
     case 'cancelled':
@@ -199,46 +233,113 @@ const toServiceAreaSummaries = (response: ServiceAreaListResponse): ServiceAreaS
   }));
 
 /**
- * Flattens the validated transport response onto the schedule payload the UI reads.
+ * Flattens the validated transport response onto the schedule payload the UI reads, or refuses it.
  *
- * Deliberately a typed mapping rather than a runtime re-parse: the transport validators already checked
- * every member, and the return type makes the two vocabularies agree at compile time. If they ever
- * diverge this stops compiling, which is strictly better than throwing inside a message handler.
+ * The transport validators check every member of every record. What they cannot check is what this boundary is for:
+ * two records of one collection (an exact repetition is collapsed; two that disagree are a contradiction no array
+ * order may settle), and the shared domain rules every stored payload is held to — a declaration inside the product's
+ * policy, and every event inside both its declaration and that policy, with a window on the day it claims, in the
+ * source's zone, at a named place (closure review of revision 2, findings 1 and 1b). So the payload is built and then
+ * validated against the very schema that validates it again on every read of the cache; a payload that would be
+ * evicted from the cache is never delivered either.
  */
-const toSchedulePayload = (response: CollectionEventListResponse): SchedulePayload => ({
-  events: response.data,
-  provenance: {
-    providerName: response.meta.provider.name,
-    sourceName: response.meta.source.name,
-    landingPageUrl: response.meta.source.landingPageUrl,
-    attribution: response.meta.source.attribution,
-    timeZone: response.meta.source.timeZone,
-    locality: response.meta.serviceArea.locality,
-    areaName: response.meta.serviceArea.name,
-    retrievedAt: response.meta.retrievedAt,
-    freshness: response.meta.freshness,
-    coverage: response.meta.coverage.wasteTypes,
-    validity: { from: response.meta.validFrom, to: response.meta.validTo },
-  },
-  servedRange: response.meta.range,
-});
+const toScheduleAnswer = (response: CollectionEventListResponse): ScheduleAnswer | undefined => {
+  // The client contract refuses a response with no read day, so this is a defect guard, not a branch.
+  if (servedCoverageOf(response.meta.periods) === undefined) {
+    return undefined;
+  }
+
+  const identities = collapseIdentities(response.data);
+
+  if (!identities.ok) {
+    return undefined;
+  }
+
+  const periods = response.meta.periods.map(({ from, to, state }) => ({ from, to, state }));
+  const onReadDay = (date: string): boolean =>
+    periods.some(
+      (period) =>
+        (period.state === 'fresh' || period.state === 'stale') &&
+        isWithinRange(date, { from: period.from, to: period.to }),
+    );
+  const parsed = SchedulePayloadSchema.safeParse({
+    // Every event on a **read** day, not only those in the first presentable window: revision 3 dropped the rest here,
+    // before the cache could compare them, and that loss is what let a superseded answer win the days after a gap
+    // (closure review of revision 3, findings A and E). An event on a day the response marks unread is no statement
+    // about that day and is not kept.
+    events: [
+      ...identities.events.filter((event) => onReadDay(event.date)),
+      ...(response.meta.spillovers ?? []),
+    ],
+    provenance: {
+      providerName: response.meta.provider.name,
+      sourceName: response.meta.source.name,
+      landingPageUrl: response.meta.source.landingPageUrl,
+      attribution: response.meta.source.attribution,
+      timeZone: response.meta.source.timeZone,
+      locality: response.meta.serviceArea.locality,
+      areaName: response.meta.serviceArea.name,
+      ...(response.meta.publication && { publication: response.meta.publication }),
+      retrievedAt: response.meta.retrievedAt,
+      freshness: response.meta.freshness,
+      coverage: response.meta.coverage.wasteTypes,
+      collectionModes: response.meta.coverage.collectionModes,
+      validity: { from: response.meta.validFrom, to: response.meta.validTo },
+    },
+    // The schema checks the events against the declaration; the window it is given only has to contain them.
+    servedRange: { from: response.meta.range.from, to: response.meta.range.to },
+    evidence: (response.meta.snapshot ?? response.meta.editions).map((edition) => ({
+      id: edition.id,
+      retrievedAt: edition.retrievedAt,
+    })),
+  });
+
+  return parsed.success
+    ? {
+        provenance: parsed.data.provenance,
+        evidence: parsed.data.evidence,
+        periods,
+        events: parsed.data.events.filter((e) => onReadDay(e.date)),
+        ...(response.meta.revisions ? { revisions: response.meta.revisions } : {}),
+        ...(response.meta.spillovers
+          ? { spillovers: parsed.data.events.filter((e) => !onReadDay(e.date)) }
+          : {}),
+        ...(response.meta.snapshot ? { areaSnapshot: true as const } : {}),
+        ...(response.meta.basis === undefined
+          ? {}
+          : {
+              basis: response.meta.basis.map(({ from, to, editions }) => ({
+                from,
+                to,
+                editions: [...editions],
+              })),
+            }),
+      }
+    : undefined;
+};
 
 /**
- * The **one** way a stored entry becomes something presentable.
+ * The **one** way known schedule becomes something presentable.
  *
- * Every cached presentation goes through here — the local restore at startup and the newer-entry answer to a
- * live request alike — so the rule that a partial intersection is never presented as coverage of the whole
- * requested window is stated exactly once. A second path that filtered events without recording `coverage`
- * and `displayRange` is precisely how an uncovered tail ends up rendered as "no collection scheduled".
+ * Every cached presentation goes through here — the local restore at startup, the reminder's one day, and the answer
+ * to a live request that knowledge outranks — so the rule that a partial intersection is never presented as coverage
+ * of the whole requested window is stated exactly once. Projected against the range asked about, so the window is the
+ * first presentable run **of that range** and every disputed, unverified or unknown day in it is named rather than
+ * presented.
  *
- * `null` means the entry does not overlap the range being asked about, so no cached event may be shown at
- * all.
+ * `null` means nothing in the range may be presented, so no cached event may be shown at all.
  */
-const restoreEntryAgainst = (
-  entry: ScheduleCacheEntry,
+const restoreKnowledgeAgainst = (
+  knowledge: Knowledge,
   requestedRange: SourceWindow,
 ): RestoredSchedulePayload | null => {
-  const intersection = intersectRanges(entry.schedule.servedRange, requestedRange);
+  const projection = project(knowledge, requestedRange);
+
+  if (projection.kind === 'withheld') {
+    return null;
+  }
+
+  const intersection = intersectRanges(projection.schedule.servedRange, requestedRange);
 
   if (intersection === undefined) {
     return null;
@@ -246,68 +347,74 @@ const restoreEntryAgainst = (
 
   return {
     schedule: {
-      ...entry.schedule,
-      // Bounded to the intersection, so no event outside it is ever returned. The stored entry keeps its
-      // full contents and its own served range, so a later request overlapping differently still finds
-      // everything it holds.
-      events: entry.schedule.events.filter((event) =>
+      ...projection.schedule,
+      events: projection.schedule.events.filter((event) =>
         isWithinRange(event.date, intersection.displayRange),
       ),
     },
     coverage: intersection.coverage,
     displayRange: intersection.displayRange,
-    storedAt: entry.storedAt,
+    storedAt: projection.storedAt,
     requestedRange,
   };
 };
 
 /**
- * Restores a cached schedule bounded by the intersection of what it covers and what is wanted now.
+ * Restores what is known, bounded by the intersection of what it covers and what is wanted now.
  *
- * The entry is its own **last-known capability snapshot**: a cached response already carries validated
- * `timeZone`, `validFrom`, and `validTo`, which is the same information the capability publishes. Startup
- * therefore never has to reach the network before it can decide what a cached schedule covers, which is
- * the whole point of caching it, and no second persisted representation of the zone or window exists to
- * drift away from the response it came from.
+ * The knowledge is its own **last-known capability snapshot**: every witness carries the validated `timeZone`,
+ * `validFrom`, and `validTo` of the answer it came from, which is the same information the capability publishes.
+ * Startup therefore never has to reach the network before it can decide what is covered, and the zone and window are
+ * those of the most recently observed answer.
  *
- * `null` means nothing trustworthy is cached. A missing entry, an invalid one, an expired one, one from
- * another origin, a today past the cached validity, and a served range that no longer overlaps are all
- * that same statement, and none of them is an error.
+ * `null` means nothing trustworthy is known. Nothing recorded, an expired witness, a today past the validity, a day
+ * that is disputed or unverified, and a window that no longer overlaps are all that same statement, and none of them is
+ * an error.
  */
-const restoreFromCache = async (
-  request: Extract<GatewayRequest, { kind: 'restore_cached_schedule' }>,
-  origin: string,
+const restoreFromKnowledge = (
+  knowledge: Knowledge | undefined,
   now: Date,
-): Promise<RestoredSchedulePayload | null> => {
-  const entry = await readCacheEntry(
-    { origin, providerId: request.providerId, serviceAreaId: request.serviceAreaId },
-    now,
-  );
+  day?: ScheduleDayRequest,
+): RestoredSchedulePayload | null => {
+  const provenance = calendarOf(knowledge);
 
-  if (entry === undefined) {
+  if (knowledge === undefined || provenance === undefined) {
     return null;
   }
 
-  const target = deriveTargetRange(
-    { timeZone: entry.schedule.provenance.timeZone, validity: entry.schedule.provenance.validity },
-    now,
-  );
+  const calendar = { timeZone: provenance.timeZone, validity: provenance.validity };
+
+  if (day !== undefined) {
+    let today: string;
+
+    try {
+      today = deriveLocalDate(calendar.timeZone, day.at);
+    } catch {
+      return null;
+    }
+
+    const date = addCalendarDays(today, day.daysAhead);
+
+    return isWithinRange(date, calendar.validity)
+      ? restoreKnowledgeAgainst(knowledge, { from: date, to: date })
+      : null;
+  }
+
+  const target = deriveTargetRange(calendar, now);
 
   if (target.kind !== 'covered') {
     /**
      * No range, so nothing restorable — for either reason.
      *
-     * `outside_validity` means the snapshot's window has passed. `unusable_zone` means the entry's own zone
-     * cannot be resolved on this runtime, which a build with the boundary validation in place would never
-     * have written, but an **older** build could have. `null` is the correct answer to both: nothing
-     * trustworthy is cached. It is emphatically not an error, and the reminder path reads this same value, so
-     * an entry whose zone cannot decide a calendar date silently reminds nobody instead of throwing in the
-     * background worker where no one would see it.
+     * `outside_validity` means the snapshot's window has passed. `unusable_zone` means the zone cannot be resolved on
+     * this runtime, which an **older** build could have written. `null` is the correct answer to both, and the reminder
+     * path reads this same value, so knowledge whose zone cannot decide a calendar date silently reminds nobody instead
+     * of throwing in the background worker where no one would see it.
      */
     return null;
   }
 
-  return restoreEntryAgainst(entry, target.range);
+  return restoreKnowledgeAgainst(knowledge, target.range);
 };
 
 export const createGateway = ({
@@ -369,10 +476,6 @@ export const createGateway = ({
   };
 
   /**
-   * Caching is best-effort. A validated response is good data whether or not extension storage accepted
-   * it, so a storage failure must not turn a usable schedule into an error.
-   */
-  /**
    * How many times each cache key has been invalidated.
    *
    * A collection-events request captures the generation before it starts. If the key is invalidated while the
@@ -384,44 +487,38 @@ export const createGateway = ({
 
   const generationOf = (key: string): number => generations.get(key) ?? 0;
 
-  /**
-   * Keys whose cached schedule has been withdrawn and not yet safely replaced.
-   *
-   * The generation counter and this set answer two different questions, which is why both exist:
-   *
-   * - the **generation** rejects work that started *before* an invalidation. It is a comparison against a value
-   *   captured at the start of a request, so it says nothing about a request or a restore that starts *afterwards*.
-   * - this **set** marks the key itself unusable. A restore issued after the invalidation captures the current
-   *   generation, finds it unchanged, and used to hand the entry straight back — which is exactly what happened
-   *   when both the durable tombstone write and the physical eviction were refused. The whole withdrawal then came
-   *   down to the selection being cleared, and if that write failed too there was nothing left at all.
-   *
-   * In memory, so it cannot fail. It is added to synchronously before anything is awaited, which makes same-worker
-   * safety independent of every storage operation and of whether the selection clear succeeded. The durable
-   * tombstone is what carries a withdrawal across a restart; this is what makes the current worker correct
-   * regardless of storage.
-   */
-  const invalidatedKeys = new Set<string>();
-
   const cacheKeyFor = (parts: {
     readonly providerId: string;
     readonly serviceAreaId: string;
   }): string => toCacheKey({ origin: client.origin, ...parts });
 
   /**
-   * Stores a validated response, unless something newer or an invalidation says otherwise.
+   * Records a validated answer and says what the caller may present for the range it asked about.
    *
-   * Answers with what should be **presented**, and says which of the two it is. Normally that is the response
-   * just retrieved. When the stored entry is newer, the response may neither displace it nor stand in for it:
-   * returning the older schedule through the live path would relabel it as the current answer, and returning
-   * the stored entry raw would present its whole served range as coverage of the requested range. So the
-   * stored entry goes back through the ordinary restoration instead, bounded by the range this request asked
-   * for, and is answered as `cached`.
+   * The answer handed back is always what is **known** after the answer was combined, projected onto that range —
+   * never the response as it arrived — so a response that something newer or concurrent contradicts never presents the
+   * days it is contradicted on (`schedule-knowledge`):
    *
-   * If the newer entry does not overlap the requested range at all there is nothing cached to show, so the
-   * retrieved response is returned as the live answer it is — labelled with its own retrieval time and
-   * freshness, claiming nothing about being newer than anything.
+   * - `live`: the answer is not superseded and every presented day is what it said, together with everything else that
+   *   is known (the answer remains among the witnesses, and every one of them agrees on the presented days);
+   * - `cached`: the answer was superseded by something already known, which is what is presented;
+   * - `withheld`: no requested day is presentable — disputed, unverified, unknown — or storage refused (ADR 0008 I7: a
+   *   decision storage did not keep is a failure to the caller, never the answer), or could not be read;
+   * - `superseded`: a withdrawal overtook the request; the caller answers it as `cancelled`.
+   *
+   * Whether the area is withdrawn, which history the answer belongs to, and what a refused write protects are decided
+   * by the store inside the same hold that combines the answer. Nothing here reads a marker.
    */
+  type CacheOutcome =
+    | { readonly kind: 'payload'; readonly payload: CollectionEventsPayload }
+    | {
+        readonly kind: 'withheld';
+        readonly periods: readonly UncoveredPeriod[];
+        readonly revalidate?: boolean;
+        readonly storageFailure?: true;
+      }
+    | { readonly kind: 'superseded' };
+
   const cacheSchedule = async (
     // The parts it actually uses, rather than the message shape, so a worker-internal caller with no `kind`
     // reaches exactly the same caching decision.
@@ -430,289 +527,152 @@ export const createGateway = ({
       readonly serviceAreaId: string;
       readonly from: string;
       readonly to: string;
+      readonly browse?: true | undefined;
     },
-    schedule: SchedulePayload,
+    answer: ScheduleAnswer,
     generationAtRequestStart: number,
-  ): Promise<CollectionEventsPayload> => {
-    const live: CollectionEventsPayload = { kind: 'live', schedule };
+  ): Promise<CacheOutcome> => {
     const key = cacheKeyFor(request);
-    const parts = {
+    const range = { from: request.from, to: request.to };
+    const unknown: CacheOutcome = {
+      kind: 'withheld',
+      periods: [{ ...range, state: 'unavailable' }],
+    };
+    const overtaken = (): boolean => generationOf(key) !== generationAtRequestStart;
+    const recorded = await recordAnswer({
       origin: client.origin,
       providerId: request.providerId,
       serviceAreaId: request.serviceAreaId,
-    };
+      answer,
+      now: now(),
+      isCurrent: () => !overtaken(),
+      ...(request.browse ? { retainThrough: addCalendarDays(range.from, 90) } : {}),
+    });
 
-    if (generationOf(key) !== generationAtRequestStart) {
-      // Invalidated while this request was in flight. The response is still returned to its caller — it was a
-      // real answer — but it may not recreate the entry.
+    if (recorded.kind === 'superseded' || overtaken()) {
+      // Withdrawn while this request was in flight. It may not recreate the entry or be delivered.
       logger.warn('AbfallRadar discarded a superseded schedule write', {
         operation: 'listCollectionEvents',
       });
 
-      return live;
+      return { kind: 'superseded' };
     }
 
-    try {
-      /**
-       * Replacing a withdrawn entry is a **transaction**, and its order is the whole guarantee.
-       *
-       * The replacement is written first, while the tombstone is still on disk. Only once that write reports
-       * `written` — the replacement is durable — may the tombstone be removed, and only once *that* succeeds may the
-       * in-memory marker be cleared. Clearing the tombstone first, which is what used to happen, left a window in
-       * which the withdrawal was already forgotten and the replacement was not yet there: a worker destroyed in
-       * that window came back holding a withdrawn entry with nothing left to say so.
-       *
-       * The generation check above is what makes this response eligible at all — it started after the withdrawal.
-       */
+    if (recorded.kind === 'unreadable' || !recorded.durable) {
+      // Kept in this worker and, where it could be, protected on disk; but this caller is told storage refused, not
+      // handed the answer as if it had been kept. Nothing about the error is logged: it could carry a payload.
+      logCacheFailure(logger, CACHE_STORAGE_UNAVAILABLE);
 
-      /**
-       * The withdrawal this response is authorized to forget, read **before** the write.
-       *
-       * Compare-and-clear needs something to compare against, and it has to be the record as it stood at the moment
-       * this replacement became eligible. Reading it afterwards would observe whatever an invalidation landing in
-       * the meantime had written, and the removal would then authorize itself against the very record it must not
-       * touch. `null` means there is nothing to forget, which is the ordinary uninvalidated case.
-       */
-      const authorizedToken = await scheduleInvalidationToken(parts, now());
+      return { ...unknown, storageFailure: true };
+    }
 
-      if (generationOf(key) !== generationAtRequestStart) {
-        return live;
-      }
+    if (recorded.recovered) {
+      noteWithdrawalStatus(request, 'present');
+    }
 
-      const outcome = await writeCacheEntry({ ...parts, schedule, now: now() });
+    const projection = project(recorded.knowledge, range, request.browse);
 
-      /**
-       * A withdrawal that landed while the write was pending wins, and this response is **discarded**.
-       *
-       * The first of three identical checks, one after every await in the transaction, and the one that was missing:
-       * the generation was confirmed before the write and then trusted for the rest of the sequence, so an
-       * invalidation arriving during it went on to have its brand-new tombstone removed and its `invalidatedKeys`
-       * entry deleted by an operation that predated it.
-       *
-       * Returning `live` here does not present it. `listCollectionEvents` re-checks the generation after this
-       * function and answers `cancelled` — the member the view layer already reads as a supersession rather than an
-       * error, so no surface renders a failure and no notification follows. Nothing is touched on the way out.
-       */
-      if (generationOf(key) !== generationAtRequestStart) {
-        logger.warn('AbfallRadar discarded a schedule overtaken by an invalidation', {
-          operation: 'listCollectionEvents',
-        });
-
-        return live;
-      }
-
-      if (outcome === 'kept_newer') {
-        /**
-         * A stored entry survived because its `retrievedAt` is later than this response's. That says which is
-         * **newer**; it says nothing at all about whether it may be used.
-         *
-         * An entry that outlived a failed eviction is still withdrawn, and its timestamp is exactly what makes it
-         * look authoritative. So the withdrawal is consulted before the entry is read — against both markers,
-         * because a restarted worker holds the durable tombstone and not the in-memory set, and an unreadable
-         * tombstone store fails closed. When it is withdrawn the entry is neither read, nor returned as cached,
-         * nor returned as live data, and neither marker is touched.
-         */
-        if (invalidatedKeys.has(key) || (await isScheduleInvalidated(parts, now()))) {
-          logger.warn('AbfallRadar withheld a retained schedule for a withdrawn area', {
-            operation: 'listCollectionEvents',
-          });
-
-          return live;
-        }
-
-        const stored = await readCacheEntry(parts, now());
-
-        // That read touched storage too, so the same question is asked again before anything is handed back.
-        if (generationOf(key) !== generationAtRequestStart) {
-          return live;
-        }
-
-        if (stored === undefined) {
-          return live;
-        }
-
-        const restored = restoreEntryAgainst(stored, { from: request.from, to: request.to });
-
-        return restored === null ? live : { kind: 'cached', restored };
-      }
-
-      /**
-       * `written`: the replacement is durable. Now, and only now, the withdrawal may be lifted.
-       *
-       * Nothing to lift when no record was observed, which is the ordinary uninvalidated case — and skipping it
-       * there also keeps a tombstone-store failure from turning an ordinary successful response into a refusal.
-       */
-      if (authorizedToken === null) {
-        return live;
-      }
-
-      /**
-       * **Compare-and-clear against the exact record this response observed.**
-       *
-       * A record stamped with anything newer belongs to an invalidation that happened after this replacement became
-       * eligible — one this operation knows nothing about — and it is left exactly where it is. A refusal throws to
-       * the handler below, which keeps both guards.
-       */
-      const removal = await clearScheduleInvalidation(parts, now(), authorizedToken);
-
-      /**
-       * The last of the three checks, and the marker is cleared only if everything still holds.
-       *
-       * `superseded` means the compare-and-clear found a newer token and correctly did nothing, so the withdrawal
-       * stands and the marker stays. A generation that has moved on says the same thing about this worker. Either
-       * way the key remains unusable for offline restoration — the fail-closed direction, because complete
-       * durability could not be proven.
-       */
-      if (removal === 'superseded' || generationOf(key) !== generationAtRequestStart) {
-        logger.warn('AbfallRadar kept a withdrawal a newer invalidation still owns', {
-          operation: 'listCollectionEvents',
-        });
-
-        return live;
-      }
-
-      invalidatedKeys.delete(key);
-
-      return live;
-    } catch {
-      // Nothing about the error is logged: it could carry a payload or a stack trace.
-      logger.warn('AbfallRadar could not store the retrieved schedule', {
+    if (projection.kind === 'withheld') {
+      logger.warn('AbfallRadar withheld a schedule it cannot verify', {
         operation: 'listCollectionEvents',
       });
 
-      return live;
+      return {
+        kind: 'withheld',
+        periods: projection.periods,
+        revalidate:
+          !!recorded.knowledge && !!answer.areaSnapshot && needsCoveringRead(recorded.knowledge),
+      };
     }
+
+    if (remains(recorded.knowledge, answer)) {
+      return { kind: 'payload', payload: { kind: 'live', schedule: projection.schedule } };
+    }
+
+    const restored =
+      recorded.knowledge === undefined ? null : restoreKnowledgeAgainst(recorded.knowledge, range);
+
+    // The projection above was presentable over this same range, so this only guards the type.
+    return restored === null ? unknown : { kind: 'payload', payload: { kind: 'cached', restored } };
   };
 
   /**
-   * An unreadable cache is "nothing trustworthy is cached", which is exactly what `null` says. It is not a
-   * failure, so it never becomes an error state or blocks a live refresh.
+   * The one restore both surfaces go through, and the one place a withdrawal is enforced on the way out.
+   *
+   * The popup reaches this by message and the reminder calls it directly, so "a withdrawn schedule is never restored" is
+   * a property of the worker rather than of whichever caller remembered. The store answers withdrawn for an area this
+   * worker withdrew before anything is read, and for one a marker withdraws; `unknown` when either storage item cannot
+   * be read. The generation is compared again after the read, because a withdrawal can begin while it is under way.
+   *
+   * An unreadable store is "nothing trustworthy is known", which is exactly what `null` says. It is not a failure, so
+   * it never becomes an error state or blocks a live refresh.
    */
-  /**
-   * The one restore both surfaces go through, and the one place a withdrawal is enforced.
-   *
-   * The popup reaches this by message and the reminder calls it directly, so putting the guard here is what makes
-   * "a withdrawn schedule is never restored" a property of the worker rather than of whichever caller remembered.
-   *
-   * The invalidation state is checked **twice**, and both checks are load-bearing:
-   *
-   * - **before** reading, so an entry whose physical eviction was refused is never even fetched;
-   * - **again** before returning, because reading touches storage and a withdrawal can land during it. Without
-   *   the second check a restore that began a microsecond earlier would hand back the entry an invalidation was
-   *   concurrently withdrawing.
-   *
-   * The second check compares the in-memory generation captured before the read, which is exact and synchronous:
-   * the durable tombstone is a fallback for a *restarted* worker, while within one lifetime the generation is what
-   * cannot be raced.
-   */
-  const restoreCachedSchedule = async (parts: {
-    readonly providerId: string;
-    readonly serviceAreaId: string;
-  }): Promise<RestoredSchedulePayload | null> => {
+  const restoreCachedSchedule = async (
+    parts: {
+      readonly providerId: string;
+      readonly serviceAreaId: string;
+    },
+    read: HeldScheduleReader = readSchedule,
+    day?: ScheduleDayRequest,
+  ): Promise<RestoredSchedulePayload | null> => {
     const key = cacheKeyFor(parts);
     const generationAtRestoreStart = generationOf(key);
     const identity = { origin: client.origin, ...parts };
 
-    // Before any storage is touched, and it cannot fail. This is what holds even when the tombstone write and the
-    // eviction were both refused — the entry may still be on disk and perfectly valid, and it is still withdrawn.
-    if (invalidatedKeys.has(key)) {
-      return null;
-    }
-
-    try {
-      // Fails closed: a store that cannot be read is treated as withdrawn, because withholding an offline
-      // schedule costs a person a cached view while the alternative presents a withdrawn calendar as current.
-      if (await isScheduleInvalidated(identity, now())) {
-        return null;
-      }
-
-      const restored = await restoreFromCache(
-        { kind: 'restore_cached_schedule', ...parts },
-        client.origin,
-        now(),
-      );
-
-      /**
-       * Checked again, because reading touches storage and an invalidation can land during it.
-       *
-       * Both markers are consulted: the generation catches an invalidation of a key that was already withdrawn
-       * once, and the set catches the first withdrawal of a key that was clean when this restore began. Either
-       * alone leaves a gap — a restore that started a microsecond earlier would otherwise hand back the very
-       * entry being withdrawn.
-       */
-      if (generationOf(key) !== generationAtRestoreStart || invalidatedKeys.has(key)) {
-        return null;
-      }
-
-      return restored;
-    } catch {
-      logger.warn('AbfallRadar could not read the stored schedule', {
-        operation: 'listCollectionEvents',
-      });
+    // Before any storage is touched, and it cannot fail.
+    if (isWithdrawnHere(identity)) {
+      noteWithdrawalStatus(parts, 'withdrawn');
 
       return null;
     }
+
+    const state = await read(identity, now());
+
+    if (generationOf(key) !== generationAtRestoreStart || isWithdrawnHere(identity)) {
+      return null;
+    }
+
+    if (state.kind === 'unknown') {
+      // Fails closed, and says so: the reminder gives no instruction for an area whose withdrawal it cannot rule out.
+      noteWithdrawalStatus(parts, 'unknown');
+
+      return null;
+    }
+
+    if (state.kind === 'withdrawn') {
+      noteWithdrawalStatus(parts, 'withdrawn');
+
+      return null;
+    }
+
+    noteWithdrawalStatus(parts, 'present');
+
+    return restoreFromKnowledge(state.knowledge, now(), day);
   };
 
   /**
-   * Drops everything the worker holds for one area. Two halves, and only the first of them decides anything.
+   * Withdraws everything the worker holds for one area.
    *
-   * - The **generation** is advanced first, in memory, and cannot fail. That ordering is the whole guarantee: a
-   *   collection-events request already in flight is refused the cache *and* refused delivery from this line
-   *   onwards, even if it answers before the storage write completes. Nothing asynchronous precedes it,
-   *   deliberately — an await before it would be a window in which a late response was still trusted.
-   * - The **eviction** touches storage and is **best-effort**.
-   *
-   * Best-effort is the correction. Reporting a refused eviction as a failure sounded safer and was worse: it
-   * blocked the withdrawal, so a device whose storage was refusing writes kept a selection pointing at an area the
-   * operator no longer serves — indefinitely, and with the popup stuck on an error it could not clear. The
-   * authoritative fact is that this area publishes nothing, and that holds whether or not storage cooperated.
-   *
-   * What makes it safe to proceed is that the surviving entry cannot be reached. The generation blocks every
-   * in-flight response, and the caller's next step clears the selection — after which nothing asks for this area at
-   * all: the popup restores a cache only for a selection it holds, and the reminder returns before touching one
-   * when there is none. A stale entry with nothing pointing at it is inert, and the next successful eviction or the
-   * retention window removes it.
+   * - The **generation** is advanced first, in memory, and cannot fail: a collection-events request already in flight
+   *   is refused the store *and* refused delivery from this line onwards. The store marks the area withdrawn in memory
+   *   in the same synchronous step, so nothing started afterwards presents it either.
+   * - The marker and the eviction touch storage and are **best-effort**. Reporting a refused write as a failure would
+   *   block the withdrawal, so a device whose storage was refusing writes kept a selection pointing at an area the
+   *   operator no longer serves. The authoritative fact is that this area publishes nothing, and that holds whether or
+   *   not storage cooperated; the caller's next step clears the selection.
    */
   const invalidateCachedSchedule = async (parts: {
     readonly providerId: string;
     readonly serviceAreaId: string;
   }): Promise<void> => {
     const key = cacheKeyFor(parts);
-    const identity = { origin: client.origin, ...parts };
 
-    /**
-     * Both in-memory markers, set before anything is awaited.
-     *
-     * Neither can fail, and between them they cover the two different questions: the generation rejects work that
-     * started earlier, and the set makes the key itself unusable for anything starting later. Calling this twice
-     * for the same key is idempotent — the set already holds it and the generation simply moves on again.
-     */
     generations.set(key, generationOf(key) + 1);
-    invalidatedKeys.add(key);
+    // And the worker-wide epoch a decision already taken compares against before it acts (`withdrawal-epoch`).
+    advanceWithdrawalEpoch(parts);
 
-    /**
-     * The **durable** half of the marker, written before the eviction is attempted, and stamped with this
-     * invalidation's own token.
-     *
-     * Order matters: the tombstone is the guarantee and the eviction is housekeeping, so the guarantee is
-     * established first. If this write is refused the in-memory generation still protects the current worker, and
-     * the caller still clears the selection — which is what stops anything asking for this area at all.
-     *
-     * The record carries a token of its own, derived from what is on disk, so a replacement can compare rather than
-     * simply delete — and so a withdrawal written after that replacement became eligible is never the one removed.
-     */
-    try {
-      await markScheduleInvalidated(identity, now());
-    } catch {
-      logCacheFailure(logger, CACHE_STORAGE_UNAVAILABLE);
-    }
-
-    try {
-      await evictCacheEntry(identity, now());
-    } catch {
-      // Kind-only, like every local failure: the storage rejection could name an internal path, and there is no
-      // operation or status to attribute a refused delete to. Logged and not surfaced — the caller must not stop.
+    if (!(await withdrawSchedule({ origin: client.origin, ...parts }, now()))) {
+      // Kind-only, like every local failure: the storage rejection could name an internal path.
       logCacheFailure(logger, CACHE_STORAGE_UNAVAILABLE);
     }
   };
@@ -812,6 +772,7 @@ export const createGateway = ({
     readonly serviceAreaId: string;
     readonly from: string;
     readonly to: string;
+    readonly browse?: true | undefined;
   }): Promise<GatewayResult<CollectionEventsPayload>> => {
     const key = cacheKeyFor(request);
     // Captured before the request begins, so an invalidation landing mid-flight is detectable afterwards.
@@ -844,11 +805,60 @@ export const createGateway = ({
       failure: { kind: 'cancelled', operation: 'listCollectionEvents' },
     });
 
-    const result = await client.listCollectionEvents({
+    let result = await client.listCollectionEvents({
       providerId: request.providerId,
       serviceAreaId: request.serviceAreaId,
       range: { from: request.from, to: request.to },
+      // Partial, so a calendar edition that fails costs only its own days: December stays on screen and
+      // in reminders when January cannot be read, and the response says which days are missing.
+      coverage: 'partial',
     });
+
+    // A one-day 503 carries no schedule. Only a retained multi-edition
+    // decision can use a neighbouring correction. Ask once for that same
+    // retained span, and admit only evidence relevant to the requested day.
+    let recovery = false;
+    if (
+      !result.ok &&
+      result.failure.kind === 'problem' &&
+      result.failure.code === 'UPSTREAM_SOURCE_UNAVAILABLE' &&
+      request.from === request.to &&
+      !isSuperseded()
+    ) {
+      const prior = await readSchedule(
+        {
+          origin: client.origin,
+          providerId: request.providerId,
+          serviceAreaId: request.serviceAreaId,
+        },
+        now(),
+      );
+      if (isSuperseded()) return superseded();
+      const known = prior.kind === 'present' ? prior.knowledge : undefined;
+      const from = known?.days[0]?.date,
+        to = known?.days.at(-1)?.date;
+      if (
+        known?.revisions?.length &&
+        from &&
+        to &&
+        from < to &&
+        from <= request.from &&
+        request.to <= to &&
+        known.days.some((d) => d.date === request.from && d.claims.some((c) => c.basis.length > 1))
+      ) {
+        const wider = await client.listCollectionEvents({
+          providerId: request.providerId,
+          serviceAreaId: request.serviceAreaId,
+          range: { from, to },
+          coverage: 'partial',
+        });
+        if (isSuperseded()) return superseded();
+        if (wider.ok && wider.data.meta.revisions) {
+          result = wider;
+          recovery = true;
+        }
+      }
+    }
 
     if (!result.ok) {
       // A failed refresh writes nothing and preserves every still-usable entry.
@@ -866,16 +876,76 @@ export const createGateway = ({
 
     // The answer may be the stored entry rather than this response, when the stored one is newer — and it
     // says which, so no caller can label a restored entry as live.
-    const payload = await cacheSchedule(
+    const answer = toScheduleAnswer(result.data);
+
+    if (answer === undefined) {
+      const failure: GatewayFailure = {
+        kind: 'invalid_response',
+        operation: 'listCollectionEvents',
+        status: 200,
+      };
+
+      logFailure(logger, failure);
+
+      return { ok: false, failure };
+    }
+
+    const restrict = (wider: ScheduleAnswer): ScheduleAnswer => ({
+      ...wider,
+      periods: wider.periods.flatMap((p) => {
+        const range = intersectRanges(p, request);
+        return range ? [{ ...range.displayRange, state: p.state }] : [];
+      }),
+      events: wider.events.filter((e) => isWithinRange(e.date, request)),
+    });
+    let outcome = await cacheSchedule(
       request,
-      toSchedulePayload(result.data),
+      recovery ? restrict(answer) : answer,
       generationAtRequestStart,
     );
+    const validity = answer.provenance.validity;
+    if (
+      !recovery &&
+      outcome.kind === 'withheld' &&
+      outcome.revalidate &&
+      !isSuperseded() &&
+      (request.from !== validity.from || request.to !== validity.to)
+    ) {
+      // One attempt after a provider restart, never on a normal rollover.
+      // Reconstruct the server's view before accepting the projection. No
+      // earlier year or extra browsing days enter this caller's schedule.
+      const wider = await client.listCollectionEvents({
+        providerId: request.providerId,
+        serviceAreaId: request.serviceAreaId,
+        range: validity,
+        coverage: 'partial',
+      });
+      if (isSuperseded()) return superseded();
+      const resolved = wider.ok ? toScheduleAnswer(wider.data) : undefined;
+      if (resolved?.areaSnapshot) {
+        outcome = await cacheSchedule(request, restrict(resolved), generationAtRequestStart);
+      }
+    }
 
     // Checked again after the cache work, which awaits storage and is where an invalidation most easily lands.
-    if (isSuperseded()) {
+    if (outcome.kind === 'superseded' || isSuperseded()) {
       return superseded();
     }
+
+    if (outcome.kind === 'withheld') {
+      const failure: GatewayFailure = {
+        kind: 'withheld',
+        operation: 'listCollectionEvents',
+        ...(outcome.storageFailure ? { storageFailure: true as const } : {}),
+        periods: outcome.periods.map((period) => ({ ...period })),
+      };
+
+      logFailure(logger, failure);
+
+      return { ok: false, failure };
+    }
+
+    const payload = outcome.payload;
 
     return { ok: true, data: payload };
   };
@@ -904,6 +974,7 @@ export const createGateway = ({
     readonly serviceAreaId: string;
     readonly from: string;
     readonly to: string;
+    readonly browse?: true | undefined;
   }): Promise<GatewayResult<CollectionEventsPayload>> =>
     coalesce(
       collectionEventFlights,
@@ -915,7 +986,7 @@ export const createGateway = ({
        * have joined is now destined to be refused, and handing it that refusal would fail a request that had every
        * right to succeed. A new generation means a new key, so it starts its own flight.
        */
-      `${request.providerId}|${request.serviceAreaId}|${request.from}|${request.to}|${generationOf(
+      `${request.providerId}|${request.serviceAreaId}|${request.from}|${request.to}|${request.browse === true}|${generationOf(
         cacheKeyFor(request),
       )}`,
       () => readCollectionEvents(request),

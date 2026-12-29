@@ -33,6 +33,15 @@ export interface StateMessages {
 
 export interface WebMessages {
   readonly states: Record<AppViewKind, StateMessages>;
+  /**
+   * `empty`, when the schedule shows fewer days than were asked for. The plain `empty` copy says the
+   * service publishes nothing and that this is no fault, which is untrue of days that could not be loaded.
+   */
+  readonly emptyIncomplete: StateMessages;
+  /** No official collection in the covered period, but calculated household collections are shown. */
+  readonly calculatedOnly: StateMessages;
+  /** As `calculatedOnly`, with some requested days not read: the notice naming them stays the reference. */
+  readonly calculatedOnlyIncomplete: StateMessages;
   readonly failures: Record<
     'network' | 'timeout' | 'invalid_response' | 'problem' | 'source_date_unavailable',
     string
@@ -42,6 +51,9 @@ export interface WebMessages {
     | 'PROVIDER_NOT_FOUND'
     | 'SERVICE_AREA_NOT_FOUND'
     | 'COLLECTION_EVENTS_NOT_AVAILABLE'
+    | 'SERVICE_BUSY'
+    | 'STORAGE_UNAVAILABLE'
+    | 'SOURCE_NOT_VERIFIED'
     | 'UPSTREAM_SOURCE_UNAVAILABLE'
     | 'UPSTREAM_SOURCE_INVALID',
     string
@@ -78,13 +90,44 @@ export interface WebMessages {
     readonly weekdayHint: string;
     readonly confirm: string;
     readonly change: string;
+    readonly completeProfile: string;
     readonly disable: string;
     readonly loading: string;
     readonly unavailable: string;
     readonly notOffered: string;
     readonly limitedCoverage: (date: string) => string;
+    /**
+     * The same horizon, when a collection the operator moved past it lands there after all.
+     *
+     * The published record still stops on that date — one moved date does not extend complete
+     * coverage — but one of those dates is on screen beside this line, so the plain sentence would be
+     * disproved by the list it sits under.
+     */
+    readonly limitedCoverageWithArrivals: (date: string) => string;
     readonly unverified: string;
-    readonly changed: string;
+    /**
+     * Takes the period actually withheld, because "these dates" with none named is unactionable.
+     *
+     * A superseded table withholds the days one edition accounts for, not the schedule. Somebody
+     * looking at a list that still has dates on it needs to know which part of it is missing.
+     */
+    readonly changed: (period: string) => string;
+    /** Takes a period no published rule describes, when it is not simply the end of what is covered. */
+    readonly coverageGap: (period: string) => string;
+    /**
+     * The same period, when a collection the operator moved into it lands there after all.
+     *
+     * A period with no nominal rules can still receive a date, and one of those dates is on screen
+     * beside this line. Saying nothing is calculated for the period would be disproved by the list.
+     */
+    readonly coverageGapWithArrivals: (period: string) => string;
+    /**
+     * Takes the period two published statements disagree about.
+     *
+     * A different failure from a superseded table and worded as one: nothing has moved on, the sources
+     * contradict each other, and resolving that by picking one would be inventing a collection day.
+     */
+    readonly ambiguous: (period: string) => string;
     readonly sourceLink: string;
     readonly weekdays: Record<1 | 2 | 3 | 4 | 5 | 6 | 7, string>;
   };
@@ -126,6 +169,22 @@ export type Messages = Omit<ScheduleMessages, 'schedule' | 'household'> &
   };
 
 const de: WebMessages = {
+  calculatedOnly: {
+    heading: 'Ihre Abfuhrtermine',
+    body: 'Ihr Entsorger veröffentlicht für den abgedeckten Zeitraum keine Termine im Kalender. Angezeigt werden die aus seinen Regeln berechneten Termine.',
+    announcement: 'Abfuhrtermine geladen. Im abgedeckten Zeitraum nur berechnete Termine.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Ihre Abfuhrtermine',
+    body: 'Für die angezeigten Tage veröffentlicht Ihr Entsorger keine Termine im Kalender; angezeigt werden die aus seinen Regeln berechneten Termine. Für die übrigen Tage lesen Sie bitte den Hinweis unten.',
+    announcement: 'Nur berechnete Termine. Der Kalender zeigt nicht alle angefragten Tage.',
+  },
+  emptyIncomplete: {
+    heading: 'Keine Termine im angezeigten Zeitraum',
+    body: 'Für die angezeigten Tage veröffentlicht Ihr Entsorger keine Termine. Für die übrigen Tage lesen Sie bitte den Hinweis unten.',
+    announcement:
+      'Keine Termine im angezeigten Zeitraum. Der Kalender zeigt nicht alle angefragten Tage.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar kann den Dienst von dieser Seite aus nicht sicher erreichen',
@@ -192,6 +251,9 @@ const de: WebMessages = {
     PROVIDER_NOT_FOUND: 'Dieser Entsorger ist nicht mehr verfügbar.',
     SERVICE_AREA_NOT_FOUND: 'Dieses Gebiet ist nicht mehr verfügbar.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'Für dieses Gebiet sind zurzeit keine Termine abrufbar.',
+    SERVICE_BUSY: 'Zurzeit gibt es zu viele Anfragen. Bitte versuche es gleich noch einmal.',
+    STORAGE_UNAVAILABLE: 'Die gespeicherten Termine sind vorübergehend nicht abrufbar.',
+    SOURCE_NOT_VERIFIED: 'Die Regeln für die Tonnen sind derzeit nicht bestätigt.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Die Quelle Ihres Entsorgers ist zurzeit nicht erreichbar.',
     UPSTREAM_SOURCE_INVALID: 'Die Quelle Ihres Entsorgers hat unbrauchbare Daten geliefert.',
   },
@@ -220,18 +282,28 @@ const de: WebMessages = {
     enable: 'Termine berechnen',
     weekdayLabel: 'Regulärer Abfuhrtag',
     weekdayHint: 'Den Abfuhrtag deines Haushalts nennt dir der Betrieb unter 0261 129-4545.',
-    confirm: 'Abfuhrtag bestätigen',
-    change: 'Abfuhrtag ändern',
+    confirm: 'Angaben bestätigen',
+    completeProfile:
+      'Wähle „Angaben ändern“ und bestätige deine Tonnen. Bis dahin siehst du nur offizielle Termine.',
+    change: 'Angaben ändern',
     disable: 'Nicht mehr anzeigen',
     loading: 'Regeln werden geladen…',
     unavailable: 'Die Regeln konnten nicht geladen werden. Dein Abfuhrtag bleibt gespeichert.',
     notOffered: 'Für diesen Betrieb liegen keine Regeln für diese Tonnen vor.',
     limitedCoverage: (date) =>
       `Berechnet bis ${withSentencePeriod(date)} Für die Zeit danach hat der Betrieb noch keine Feiertagsverlegungen veröffentlicht.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Berechnet bis ${withSentencePeriod(date)} Danach werden nur Termine berechnet, die der Betrieb ausdrücklich dorthin verlegt hat.`,
     unverified:
       'Die veröffentlichte Tabelle konnte gerade nicht geprüft werden. Die Regeln sind unverändert.',
-    changed:
-      'Der Betrieb hat eine neue Tabelle veröffentlicht. Diese Termine sind nicht mehr aktuell und werden nicht angezeigt.',
+    changed: (period) =>
+      `Der Betrieb hat eine neue Tabelle veröffentlicht. Für ${period} sind die Termine nicht mehr aktuell und werden nicht angezeigt.`,
+    coverageGap: (period) =>
+      `Für ${period} liegen keine veröffentlichten Regeln vor. Für diesen Zeitraum werden keine Termine berechnet.`,
+    coverageGapWithArrivals: (period) =>
+      `Für ${period} liegen keine veröffentlichten Regeln vor. Berechnet werden nur Termine, die der Betrieb ausdrücklich in diesen Zeitraum verlegt hat.`,
+    ambiguous: (period) =>
+      `Die veröffentlichten Regeln widersprechen sich für ${period}. Diese Termine werden nicht angezeigt.`,
     sourceLink: 'Veröffentlichte Regeln öffnen',
     weekdays: {
       1: 'Montag',
@@ -268,6 +340,21 @@ const de: WebMessages = {
 };
 
 const en: WebMessages = {
+  calculatedOnly: {
+    heading: 'Your collection dates',
+    body: 'Your waste service publishes no calendar dates for the covered period. The dates shown are calculated from its rules.',
+    announcement: 'Collection dates loaded. Only calculated dates in the covered period.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Your collection dates',
+    body: 'Your waste service publishes no calendar dates for the days shown; the dates shown are calculated from its rules. For the other days, see the notice below.',
+    announcement: 'Only calculated dates. Some requested days are not shown.',
+  },
+  emptyIncomplete: {
+    heading: 'No collections in the period shown',
+    body: 'Your waste service publishes no collections for the days shown. For the other days, see the notice below.',
+    announcement: 'No collections in the period shown. Some requested days are not shown.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar cannot reach the service securely from this page',
@@ -334,6 +421,9 @@ const en: WebMessages = {
     PROVIDER_NOT_FOUND: 'This waste service is no longer available.',
     SERVICE_AREA_NOT_FOUND: 'This district is no longer available.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'No collection dates can be retrieved for this district.',
+    SERVICE_BUSY: 'The service is busy. Please try again shortly.',
+    STORAGE_UNAVAILABLE: 'Saved schedules are temporarily unavailable.',
+    SOURCE_NOT_VERIFIED: 'The household rules are not currently verified.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Your waste service’s source cannot be reached right now.',
     UPSTREAM_SOURCE_INVALID: 'Your waste service’s source returned unusable data.',
   },
@@ -362,17 +452,27 @@ const en: WebMessages = {
     enable: 'Calculate these dates',
     weekdayLabel: 'Regular collection weekday',
     weekdayHint: 'The operator tells you your household’s collection day on 0261 129-4545.',
-    confirm: 'Confirm weekday',
-    change: 'Change weekday',
+    confirm: 'Confirm details',
+    completeProfile:
+      'Select “Edit details” to confirm your bins. Until then, only official dates are shown.',
+    change: 'Edit details',
     disable: 'Stop showing these',
     loading: 'Loading the rules…',
     unavailable: 'The rules could not be loaded. Your weekday is still saved.',
     notOffered: 'No rules for these bins are available for this operator.',
     limitedCoverage: (date) =>
       `Calculated to ${withSentencePeriod(date)} The operator has not published holiday changes beyond that yet.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Calculated to ${withSentencePeriod(date)} Beyond that, only collections the operator has expressly moved there are calculated.`,
     unverified: 'The published table could not be checked just now. The rules are unchanged.',
-    changed:
-      'The operator has published a new table. These dates are no longer current and are not shown.',
+    changed: (period) =>
+      `The operator has published a new table. The dates for ${period} are no longer current and are not shown.`,
+    coverageGap: (period) =>
+      `No published rules cover ${period}. No dates are calculated for that period.`,
+    coverageGapWithArrivals: (period) =>
+      `No published rules cover ${period}. Only collections the operator has expressly moved into it are calculated.`,
+    ambiguous: (period) =>
+      `The published rules contradict each other for ${period}. Those dates are not shown.`,
     sourceLink: 'Open the published rules',
     weekdays: {
       1: 'Monday',
@@ -409,6 +509,21 @@ const en: WebMessages = {
 };
 
 const uk: WebMessages = {
+  calculatedOnly: {
+    heading: 'Ваші дати вивезення',
+    body: 'Ваша служба не публікує в календарі дат на охоплений період. Показано дати, розраховані за її правилами.',
+    announcement: 'Дати вивезення завантажено. В охопленому періоді лише розраховані дати.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Ваші дати вивезення',
+    body: 'На показані дні ваша служба не публікує дат у календарі; показано дати, розраховані за її правилами. Щодо інших днів дивіться повідомлення нижче.',
+    announcement: 'Лише розраховані дати. Показано не всі дні вибраного періоду.',
+  },
+  emptyIncomplete: {
+    heading: 'У показаному періоді вивезень немає',
+    body: 'На показані дні ваша служба не публікує вивезень. Щодо інших днів дивіться повідомлення нижче.',
+    announcement: 'У показаному періоді вивезень немає. Показано не всі дні вибраного періоду.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar не може безпечно звернутися до служби з цієї сторінки',
@@ -474,6 +589,9 @@ const uk: WebMessages = {
     PROVIDER_NOT_FOUND: 'Ця служба більше недоступна.',
     SERVICE_AREA_NOT_FOUND: 'Цей район більше недоступний.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'Для цього району дати вивезення наразі недоступні.',
+    SERVICE_BUSY: 'Сервіс перевантажений. Спробуйте ще раз за мить.',
+    STORAGE_UNAVAILABLE: 'Збережені графіки тимчасово недоступні.',
+    SOURCE_NOT_VERIFIED: 'Правила вивезення побутових відходів наразі не підтверджено.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Джерело вашої служби наразі недоступне.',
     UPSTREAM_SOURCE_INVALID: 'Джерело вашої служби повернуло непридатні дані.',
   },
@@ -501,16 +619,27 @@ const uk: WebMessages = {
     enable: 'Обчислити ці дати',
     weekdayLabel: 'Звичайний день вивезення',
     weekdayHint: 'День вивезення для вашого домогосподарства оператор повідомляє за 0261 129-4545.',
-    confirm: 'Підтвердити день',
-    change: 'Змінити день',
+    confirm: 'Підтвердити дані',
+    completeProfile:
+      'Натисніть «Змінити дані» й укажіть, які у вас контейнери. До того часу видно лише офіційні дати.',
+    change: 'Змінити дані',
     disable: 'Більше не показувати',
     loading: 'Завантаження правил…',
     unavailable: 'Не вдалося завантажити правила. Ваш день вивезення збережено.',
     notOffered: 'Для цього оператора немає правил щодо цих контейнерів.',
     limitedCoverage: (date) =>
       `Обчислено до ${withSentencePeriod(date)} Перенесення через свята після цієї дати оператор ще не опублікував.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Обчислено до ${withSentencePeriod(date)} Після цієї дати обчислюються лише вивезення, які оператор прямо переніс туди.`,
     unverified: 'Опубліковану таблицю зараз не вдалося перевірити. Правила без змін.',
-    changed: 'Оператор опублікував нову таблицю. Ці дати вже не актуальні та не відображаються.',
+    changed: (period) =>
+      `Оператор опублікував нову таблицю. Дати за ${period} вже не актуальні та не відображаються.`,
+    coverageGap: (period) =>
+      `Для періоду ${period} немає опублікованих правил. Дати за цей період не обчислюються.`,
+    coverageGapWithArrivals: (period) =>
+      `Для періоду ${period} немає опублікованих правил. Обчислюються лише вивезення, які підприємство прямо перенесло в цей період.`,
+    ambiguous: (period) =>
+      `Опубліковані правила суперечать одне одному для періоду ${period}. Ці дати не відображаються.`,
     sourceLink: 'Відкрити опубліковані правила',
     weekdays: {
       1: 'Понеділок',
@@ -547,6 +676,21 @@ const uk: WebMessages = {
 };
 
 const ru: WebMessages = {
+  calculatedOnly: {
+    heading: 'Ваши даты вывоза',
+    body: 'Ваша служба не публикует в календаре дат на охваченный период. Показаны даты, рассчитанные по её правилам.',
+    announcement: 'Даты вывоза загружены. В охваченном периоде только рассчитанные даты.',
+  },
+  calculatedOnlyIncomplete: {
+    heading: 'Ваши даты вывоза',
+    body: 'На показанные дни ваша служба не публикует дат в календаре; показаны даты, рассчитанные по её правилам. О других днях смотрите сообщение ниже.',
+    announcement: 'Только рассчитанные даты. Показаны не все дни выбранного периода.',
+  },
+  emptyIncomplete: {
+    heading: 'В показанном периоде вывозов нет',
+    body: 'На показанные дни ваша служба не публикует вывозов. О других днях смотрите сообщение ниже.',
+    announcement: 'В показанном периоде вывозов нет. Показаны не все дни выбранного периода.',
+  },
   states: {
     configuration_error: {
       heading: 'AbfallRadar не может безопасно обратиться к службе с этой страницы',
@@ -612,6 +756,9 @@ const ru: WebMessages = {
     PROVIDER_NOT_FOUND: 'Эта служба больше недоступна.',
     SERVICE_AREA_NOT_FOUND: 'Этот район больше недоступен.',
     COLLECTION_EVENTS_NOT_AVAILABLE: 'Для этого района даты вывоза сейчас недоступны.',
+    SERVICE_BUSY: 'Сервис перегружен. Повторите попытку чуть позже.',
+    STORAGE_UNAVAILABLE: 'Сохранённые расписания временно недоступны.',
+    SOURCE_NOT_VERIFIED: 'Правила вывоза бытовых отходов пока не подтверждены.',
     UPSTREAM_SOURCE_UNAVAILABLE: 'Источник вашей службы сейчас недоступен.',
     UPSTREAM_SOURCE_INVALID: 'Источник вашей службы вернул непригодные данные.',
   },
@@ -639,16 +786,27 @@ const ru: WebMessages = {
     enable: 'Рассчитать эти даты',
     weekdayLabel: 'Обычный день вывоза',
     weekdayHint: 'День вывоза для вашего домохозяйства оператор сообщает по 0261 129-4545.',
-    confirm: 'Подтвердить день',
-    change: 'Изменить день',
+    confirm: 'Подтвердить данные',
+    completeProfile:
+      'Нажмите «Изменить данные» и укажите, какие у вас контейнеры. Пока видны только официальные даты.',
+    change: 'Изменить данные',
     disable: 'Больше не показывать',
     loading: 'Загрузка правил…',
     unavailable: 'Не удалось загрузить правила. Ваш день вывоза сохранён.',
     notOffered: 'Для этого оператора нет правил по этим контейнерам.',
     limitedCoverage: (date) =>
       `Рассчитано до ${withSentencePeriod(date)} Переносы из-за праздников после этой даты оператор ещё не опубликовал.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Рассчитано до ${withSentencePeriod(date)} После этой даты рассчитываются только вывозы, которые оператор прямо перенёс туда.`,
     unverified: 'Опубликованную таблицу сейчас не удалось проверить. Правила без изменений.',
-    changed: 'Оператор опубликовал новую таблицу. Эти даты больше не актуальны и не показываются.',
+    changed: (period) =>
+      `Оператор опубликовал новую таблицу. Даты за ${period} больше не актуальны и не показываются.`,
+    coverageGap: (period) =>
+      `Для периода ${period} нет опубликованных правил. Даты за этот период не рассчитываются.`,
+    coverageGapWithArrivals: (period) =>
+      `Для периода ${period} нет опубликованных правил. Рассчитываются только вывозы, которые предприятие прямо перенесло в этот период.`,
+    ambiguous: (period) =>
+      `Опубликованные правила противоречат друг другу для периода ${period}. Эти даты не показываются.`,
     sourceLink: 'Открыть опубликованные правила',
     weekdays: {
       1: 'Понедельник',

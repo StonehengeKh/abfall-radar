@@ -3,16 +3,21 @@ import {
   deriveSourceToday,
   featuredCollection,
   formatCalendarDate,
+  formatCalendarPeriod,
   formatInstant,
   formatNameList,
   type HouseholdScheduleResult,
+  inGap,
   listedCollections,
   orderEvents,
   toCollectionEvent,
+  uncoveredNotice,
 } from '@abfall-radar/schedule-format';
 import {
+  CalendarMore,
   CountdownPanelAt,
   EventRow,
+  type LoadCalendar,
   NextCollectionCard,
   ProvenanceCard,
   type ScheduleView as SharedScheduleView,
@@ -53,6 +58,7 @@ import {
 
 export interface DashboardViewProps {
   readonly view: ScheduleView;
+  readonly loadMore?: LoadCalendar;
   readonly visibleWasteTypes: WasteType[];
   readonly onOpenSettings: () => void;
   readonly onRetry: () => void;
@@ -62,15 +68,19 @@ export interface DashboardViewProps {
    * `null` in every other case — off, unreadable, or a transcription the operator has moved on from — and
    * the schedule then renders exactly as it did before them.
    */
+  readonly profileNotice?: string | undefined;
   readonly household?: HouseholdScheduleResult | null;
   /**
-   * What the popup must say about those calculated collections, or `null` when there is nothing to say.
+   * What the popup must say about those calculated collections. Empty when there is nothing to say.
    *
-   * Built by the composition root, which holds the rules: where the published rules stop, whether they
-   * could be checked, and whether the operator has moved on from the transcription. Shown beside the
-   * schedule rather than buried in Settings, because it qualifies the dates on this screen.
+   * Built by the composition root, which holds the rules: which periods are withheld and why, where
+   * the published rules stop, where they skip, and whether they could be checked. A list rather than
+   * one line because these are independent statements about different parts of the window — a
+   * superseded table withholds the days one edition accounts for while the rest of the schedule is
+   * still on screen, and collapsing that into a single sentence is what made it unactionable. Shown
+   * beside the schedule rather than buried in Settings, because it qualifies the dates on this screen.
    */
-  readonly householdNotice?: string | null;
+  readonly householdNotices?: readonly string[];
   /**
    * What is known about the *checking* of those rules, shown whenever the rules were read at all.
    *
@@ -83,6 +93,19 @@ export interface DashboardViewProps {
    * The composition root builds the lines, because it is what holds the rules.
    */
   readonly householdProvenance?: readonly string[];
+  /**
+   * The published table behind each rule edition the calculated dates rest on.
+   *
+   * The popup linked the official calendar's source and nothing else, which left the dates carrying
+   * the most qualifications as the only ones nobody could follow back to a document. One entry per
+   * applicable edition, already labelled by the composition root with that edition's year: two
+   * published tables can stand behind one window, and a single "the source" would name neither.
+   */
+  readonly householdSources?: readonly {
+    readonly editionId: string;
+    readonly href: string;
+    readonly label: string;
+  }[];
   /** A fixed instant, for tests. Omitted, the popup's minute clock is used. */
   readonly referenceDate?: Date;
   /**
@@ -255,6 +278,10 @@ const announcementFor = (messages: Messages, view: ScheduleView): string => {
       return messages.announcements.cached[view.reason];
     case 'range_not_covered':
       return messages.announcements.rangeNotCovered;
+    case 'withheld':
+      return view.storageFailure
+        ? messages.dashboard.scheduleStorageFailure
+        : messages.announcements.withheld;
     case 'error':
       return messages.announcements.error;
   }
@@ -272,6 +299,7 @@ const failureMessage = (
     case 'timeout':
     case 'cancelled':
     case 'invalid_response':
+    case 'withheld':
     case 'unsupported_message':
       return messages.failures[failure.kind];
     case 'problem':
@@ -303,11 +331,14 @@ const EmptyPanel = ({
 export const DashboardView = ({
   view,
   visibleWasteTypes,
+  loadMore,
   onOpenSettings,
   onRetry,
+  profileNotice,
   household = null,
-  householdNotice = null,
+  householdNotices = [],
   householdProvenance = [],
+  householdSources = [],
   referenceDate,
   mainRef,
   settingsButtonRef,
@@ -358,6 +389,50 @@ export const DashboardView = ({
         title={messages.dashboard.rangeNotCoveredTitle}
         description={messages.dashboard.rangeNotCoveredBody}
       />,
+    );
+  }
+
+  if (view.kind === 'withheld') {
+    return shell(
+      <section
+        className="rounded-ar-xl border border-ar-border bg-ar-surface p-5"
+        data-testid="withheld-notice"
+      >
+        <p className="flex items-center gap-2 font-semibold">
+          <AlertTriangle size={18} aria-hidden="true" />
+          {messages.dashboard.withheldTitle}
+        </p>
+        <p className="mt-2 text-sm text-ar-text-muted">
+          {view.storageFailure
+            ? messages.dashboard.scheduleStorageFailure
+            : messages.dashboard.withheldBody}
+        </p>
+        {/*
+          A storage refusal and a local dispute also reach this view. Neither proves an upstream outage.
+        */}
+        <div className="mt-3 flex flex-col gap-1.5">
+          {view.periods
+            .map((period) =>
+              period.state === 'not_published'
+                ? uncoveredNotice(messages, locale, period)
+                : messages.dashboard.unverifiedPeriod(
+                    formatCalendarPeriod(locale, period.from, period.to),
+                  ),
+            )
+            .map((line) => (
+              <StatusLine icon={<AlertTriangle size={13} />} key={line} tone="warning">
+                {line}
+              </StatusLine>
+            ))}
+        </div>
+        <button
+          type="button"
+          className="mt-4 min-h-11 w-full rounded-ar-md border border-ar-border bg-ar-surface px-4 py-3 text-sm font-semibold transition hover:border-ar-text-muted focus-visible:outline-ar-focus motion-reduce:transition-none"
+          onClick={onRetry}
+        >
+          {messages.dashboard.retry}
+        </button>
+      </section>,
     );
   }
 
@@ -419,7 +494,9 @@ export const DashboardView = ({
       : household.collections
           .filter(
             (collection) =>
-              collection.date >= displayRange.from && collection.date <= displayRange.to,
+              collection.date >= displayRange.from &&
+              collection.date <= displayRange.to &&
+              (view.kind !== 'live' || !inGap(collection.date, view.uncovered)),
           )
           .map((collection) => toCollectionEvent(collection, provenance.areaName));
   const ordered = orderEvents([
@@ -431,6 +508,11 @@ export const DashboardView = ({
     sourceToday: today.date,
     timeZone: provenance.timeZone,
     range: displayRange,
+    // Fewer days than were asked for, live or restored: nothing beyond them may be called unpublished.
+    incomplete:
+      displayRange.to < provenance.validity.to ||
+      (view.kind === 'live' && view.uncovered.length > 0) ||
+      (view.kind === 'cached' && view.coverage === 'partial'),
     source: {
       name: provenance.sourceName,
       attribution: provenance.attribution,
@@ -476,6 +558,35 @@ export const DashboardView = ({
         </section>
       ) : null}
 
+      {view.kind === 'live' && view.uncovered.length > 0 ? (
+        <section
+          className="flex flex-col gap-1.5 rounded-ar-md border border-ar-border bg-ar-surface p-3"
+          data-testid="uncovered-notice"
+        >
+          {/*
+            Before the schedule, so a reader learns that January could not be loaded before reading an
+            empty January as "nothing scheduled". Each period names its own days and its own reason.
+          */}
+          {view.uncovered
+            .map((period) => uncoveredNotice(messages, locale, period))
+            .map((line) => (
+              <StatusLine icon={<AlertTriangle size={13} />} key={line} tone="warning">
+                {line}
+              </StatusLine>
+            ))}
+        </section>
+      ) : null}
+
+      {profileNotice && (
+        <div role="status" data-testid="profile-notice">
+          <StatusLine icon={<CircleSlash size={13} />}>{profileNotice}</StatusLine>
+        </div>
+      )}
+      {household && (
+        <StatusLine icon={<AlertTriangle size={13} />}>
+          {messages.household.applicability}
+        </StatusLine>
+      )}
       <CountdownPanelAt locale={locale} messages={messages} now={now} view={schedule} />
 
       {featured === null ? (
@@ -512,13 +623,28 @@ export const DashboardView = ({
         </section>
       )}
 
+      {loadMore && view.kind === 'live' && (
+        <CalendarMore
+          through={view.uncovered.reduce((max, p) => (p.to > max ? p.to : max), displayRange.to)}
+          until={provenance.validity.to}
+          uncovered={view.uncovered}
+          messages={messages}
+          load={loadMore}
+        />
+      )}
       <ProvenanceCard locale={locale} messages={messages} view={schedule} />
 
-      {householdNotice !== null && (
-        <StatusLine icon={<CircleSlash size={13} />}>{householdNotice}</StatusLine>
+      {householdNotices.length > 0 && (
+        <div className="flex flex-col gap-1" data-testid="household-notices">
+          {householdNotices.map((notice) => (
+            <StatusLine icon={<CircleSlash size={13} />} key={notice}>
+              {notice}
+            </StatusLine>
+          ))}
+        </div>
       )}
 
-      {householdProvenance.length > 0 && (
+      {(householdProvenance.length > 0 || householdSources.length > 0) && (
         <div className="flex flex-col gap-1" data-testid="household-provenance">
           {/*
             One line per fact, each wrapping on its own. At 320 px these are the longest strings on the
@@ -529,6 +655,27 @@ export const DashboardView = ({
               {line}
             </StatusLine>
           ))}
+          {/*
+            One link per edition, in the same trusted markup the official source line uses: a new tab,
+            and `noreferrer noopener` so the operator's page gets no handle on the popup. They wrap at
+            320 px rather than truncating, and keep document order, so Tab reaches them in the order
+            they are read.
+          */}
+          {householdSources.length > 0 && (
+            <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs" data-testid="household-sources">
+              {householdSources.map((source) => (
+                <a
+                  className="text-ar-brand underline"
+                  href={source.href}
+                  key={source.editionId}
+                  rel="noreferrer noopener"
+                  target="_blank"
+                >
+                  {source.label}
+                </a>
+              ))}
+            </p>
+          )}
         </div>
       )}
 

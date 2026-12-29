@@ -661,3 +661,106 @@ describe('what never reaches a normalized event', () => {
     }
   });
 });
+
+describe('reviewed source exceptions, scoped to one manifest', () => {
+  const withExceptions = {
+    ...manifest,
+    curbsideLabelAliases: ['Stadtmite'],
+    reviewedAllDayEntries: [
+      {
+        summary: 'Gelber Sack',
+        location: 'Stadtmitte',
+        startsAt: '2026-12-17T23:00:00Z',
+        endsAt: '2026-12-18T00:00:00Z',
+        date: '2026-12-18',
+        evidence: 'fixture',
+      },
+    ],
+  };
+
+  const normalizeWith = (subject: typeof manifest, events: readonly string[]) =>
+    normalizeCalendar({
+      manifest: subject,
+      mapping: koblenzSummaryMapping,
+      calendar: parseCalendar(buildCalendar({ events }), subject),
+    });
+
+  const midnightYellowBag = (start = '20261217T230000Z', end = '20261218T000000Z') =>
+    timedEvent({ summary: 'Gelber Sack', start, end, location: 'Stadtmitte' });
+
+  it('accepts a recorded alias of the area label on a curbside entry', () => {
+    const [event] = normalizeWith(withExceptions, [
+      allDayEvent({ summary: 'Altpapier', date: '20260814', location: 'Stadtmite' }),
+    ]);
+
+    expect(event?.collectionMode).toBe('curbside');
+  });
+
+  it('still refuses an alias the manifest does not record', () => {
+    expect(() =>
+      normalizeWith(manifest, [
+        allDayEvent({ summary: 'Altpapier', date: '20260814', location: 'Stadtmite' }),
+      ]),
+    ).toThrowError(expect.objectContaining({ reason: 'event-invalid' }));
+  });
+
+  it('still refuses a place to travel to, whatever aliases are recorded', () => {
+    expect(() =>
+      normalizeWith(withExceptions, [
+        allDayEvent({ summary: 'Altpapier', date: '20260814', location: 'Am Löwentor' }),
+      ]),
+    ).toThrowError(expect.objectContaining({ reason: 'event-invalid' }));
+  });
+
+  it('reads exactly the reviewed timed entry as an all-day collection on the reviewed date', () => {
+    const [event] = normalizeWith(withExceptions, [midnightYellowBag()]);
+
+    expect(event).toMatchObject({
+      type: 'yellow_bag',
+      date: '2026-12-18',
+      collectionMode: 'curbside',
+      timing: { kind: 'all_day' },
+    });
+    expect(event).not.toHaveProperty('location');
+  });
+
+  it('gives the reviewed entry the identity an all-day entry on that date would have', () => {
+    const [reviewed] = normalizeWith(withExceptions, [midnightYellowBag()]);
+    const [allDay] = normalizeWith(withExceptions, [
+      allDayEvent({ summary: 'Gelber Sack', date: '20261218', location: 'Stadtmitte' }),
+    ]);
+
+    expect(reviewed?.id).toBe(allDay?.id);
+  });
+
+  it.each([
+    ['a different start', '20261217T220000Z', '20261218T000000Z'],
+    ['a different end', '20261217T230000Z', '20261218T010000Z'],
+    ['another night', '20261210T230000Z', '20261211T000000Z'],
+  ])('fails a timed entry with %s exactly as before', (_name, start, end) => {
+    expect(() => normalizeWith(withExceptions, [midnightYellowBag(start, end)])).toThrowError(
+      expect.objectContaining({ reason: 'timing-mode-mismatch' }),
+    );
+  });
+
+  it('fails the reviewed entry under a manifest that does not record it', () => {
+    expect(() => normalizeWith(manifest, [midnightYellowBag()])).toThrowError(
+      expect.objectContaining({ reason: 'timing-mode-mismatch' }),
+    );
+  });
+
+  // The place is part of what was reviewed, so an entry naming another one is not the reviewed entry and is
+  // refused by the ordinary timing rule (Revision 1 matched it as reviewed and refused it one step later).
+  it('does not treat an entry naming another place as the reviewed entry', () => {
+    expect(() =>
+      normalizeWith(withExceptions, [
+        timedEvent({
+          summary: 'Gelber Sack',
+          start: '20261217T230000Z',
+          end: '20261218T000000Z',
+          location: 'Am Löwentor',
+        }),
+      ]),
+    ).toThrowError(expect.objectContaining({ reason: 'timing-mode-mismatch' }));
+  });
+});

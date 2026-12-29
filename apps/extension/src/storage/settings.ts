@@ -1,4 +1,8 @@
-import { WasteTypeSchema } from '@abfall-radar/domain';
+import {
+  HouseholdConfigurationSchema,
+  IsoWeekdaySchema,
+  WasteTypeSchema,
+} from '@abfall-radar/domain';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '@abfall-radar/schedule-format';
 import { z } from 'zod';
 
@@ -16,11 +20,13 @@ import { z } from 'zod';
  *
  * - **2** — the selection as one `{ providerId, serviceAreaId }` value, with reminders and waste types.
  * - **3** — adds the interface language and the appearance. Everything version 2 stored is carried across
- *   unchanged, including the selection's shape; see `./settings-migration`.
+ *   unchanged.
+ * - **4** — a local weekday, bound to the area.
+ * - **5** — adds explicit confirmation of the household bin profile.
  */
-export const SETTINGS_SCHEMA_VERSION = 4;
+export const SETTINGS_SCHEMA_VERSION = 5;
 
-/** The version before this one, still read so an existing installation migrates rather than resets. */
+/** Version three, still read so an existing installation migrates rather than resets. */
 export const PREVIOUS_SETTINGS_SCHEMA_VERSION = 3;
 
 /** The version before that, still read for the same reason: an upgrade must never reset a selection. */
@@ -60,19 +66,8 @@ export type ServiceAreaSelection = z.infer<typeof ServiceAreaSelectionSchema>;
  *
  * `null` is the ordinary state. Nothing is calculated until a person asks for it.
  */
-export const HouseholdSetupSchema = z.strictObject({
-  providerId: z.string().min(1),
-  serviceAreaId: z.string().min(1),
-  /** ISO weekday numbering: 1 is Monday, 7 is Sunday, as every other calculation here counts. */
-  weekday: z.union([
-    z.literal(1),
-    z.literal(2),
-    z.literal(3),
-    z.literal(4),
-    z.literal(5),
-    z.literal(6),
-    z.literal(7),
-  ]),
+export const HouseholdSetupSchema = HouseholdConfigurationSchema.extend({
+  weekday: IsoWeekdaySchema,
 });
 
 export type HouseholdSetup = z.infer<typeof HouseholdSetupSchema>;
@@ -159,7 +154,7 @@ export const defaultSettings: AppSettings = {
   reminderTime: '18:00',
   visibleWasteTypes: ['residual', 'bio', 'paper', 'yellow_bag', 'green_waste', 'small_electronics'],
   ...DEFAULT_PRESENTATION,
-  // Off until somebody confirms a weekday: nothing is calculated on a person's behalf.
+  // Off until somebody confirms both bins and a weekday: nothing is calculated on a person's behalf.
   household: null,
 };
 

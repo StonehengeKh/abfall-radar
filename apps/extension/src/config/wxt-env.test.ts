@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -24,8 +24,19 @@ import { API_BASE_URL_ENV_KEY, DEFAULT_API_BASE_URL, RELEASE_FLAG_ENV_KEY } from
  * fixture would otherwise leak into every later test in the process.
  */
 
-/** WXT reads env files relative to the working directory, which for this package's tests is the package root. */
+/**
+ * WXT reads env files relative to the **working directory** (`loadEnv` in `wxt/dist/core/utils/env.mjs`), while
+ * `root` alone decides where the project is.
+ *
+ * So every build runs from a private, empty directory with `root` pointing at this package, and the fixture is written
+ * there. Writing it into the package root, as these tests once did, put it among the files Turbo hashes for this
+ * package (`.env.*` is a declared input): `turbo-env.test.ts` asks Turbo for that hash concurrently, and saw it move
+ * whenever a build here was in flight. The isolation also keeps a developer's own `.env.local` out of the fixture.
+ */
 const ENV_FILE = '.env.production';
+
+/** This package's root, where `wxt.config.ts` lives. */
+const PACKAGE_ROOT = join(import.meta.dirname, '..', '..');
 
 interface BuiltArtifact {
   readonly manifest: { readonly host_permissions: string[] };
@@ -55,17 +66,17 @@ const buildWith = async ({
   readonly release?: boolean;
 }): Promise<BuiltArtifact> => {
   const outDir = mkdtempSync(join(tmpdir(), 'abfall-radar-wxt-'));
+  const envDir = mkdtempSync(join(tmpdir(), 'abfall-radar-wxt-env-'));
+  const workingDirectory = process.cwd();
   const before = {
     apiBaseUrl: process.env[API_BASE_URL_ENV_KEY],
     release: process.env[RELEASE_FLAG_ENV_KEY],
   };
 
   cleanups.push(() => {
+    process.chdir(workingDirectory);
     rmSync(outDir, { recursive: true, force: true });
-
-    if (envFileContents !== undefined) {
-      rmSync(ENV_FILE, { force: true });
-    }
+    rmSync(envDir, { recursive: true, force: true });
 
     // `loadEnv` expands into `process.env`, so the fixture is undone here rather than left for the next test.
     for (const [key, value] of [
@@ -90,10 +101,20 @@ const buildWith = async ({
   }
 
   if (envFileContents !== undefined) {
-    writeFileSync(ENV_FILE, envFileContents, 'utf-8');
+    writeFileSync(join(envDir, ENV_FILE), envFileContents, 'utf-8');
   }
 
-  await build({ mode: 'production', browser: 'chrome', outDir });
+  // The property the isolation exists for: while a fixture exists, the package Turbo hashes holds none.
+  expect(existsSync(join(PACKAGE_ROOT, ENV_FILE))).toBe(false);
+
+  // Restored by the cleanup above, so a build that throws cannot leave the process in the fixture directory.
+  process.chdir(envDir);
+
+  try {
+    await build({ root: PACKAGE_ROOT, mode: 'production', browser: 'chrome', outDir });
+  } finally {
+    process.chdir(workingDirectory);
+  }
 
   /**
    * Located rather than assumed. WXT appends its own `<browser>-mv<version>` directory to `outDir`, and hard-coding
@@ -221,9 +242,9 @@ describe('the release gate against an env-file origin', () => {
 /**
  * Hygiene, asserted rather than assumed.
  *
- * These tests write a real `.env` file into the package to exercise WXT's loader. A fixture left behind would change
- * every later build on the machine and would be a genuinely dangerous thing to commit — so its removal is checked
- * here, in the same file, after the builds above have run.
+ * These tests write a real `.env` file to exercise WXT's loader — since revision 3 of Phase 3 into a private
+ * directory, never the package. A fixture left in the package would change every later build on the machine and would
+ * be a genuinely dangerous thing to commit — so its absence is still checked here, after the builds above have run.
  */
 describe('the env fixtures these tests create', () => {
   it('leaves no env fixture of its own in the package', () => {
@@ -236,7 +257,7 @@ describe('the env fixtures these tests create', () => {
      * changing every later build on the machine; that is `ENV_FILE`, and nothing else here creates one.
      * The repository-wide tracked-file guard below is untouched and still catches a committed env file.
      */
-    expect(readdirSync('.').filter((entry) => entry === ENV_FILE)).toEqual([]);
+    expect(readdirSync(PACKAGE_ROOT).filter((entry) => entry === ENV_FILE)).toEqual([]);
   });
 
   it('keeps no env file under version control anywhere in the repository', () => {

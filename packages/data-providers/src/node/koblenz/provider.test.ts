@@ -9,6 +9,14 @@ const AREA = 'koblenz-stadtmitte';
 
 const START = new Date('2026-07-29T08:14:02.000Z');
 
+const YEAR_2026 = { from: '2026-01-01', to: '2026-12-31' } as const;
+
+/**
+ * Most of 2026, ending before the 2027 edition's reach: a collection moved across the boundary may be printed in
+ * the 2027 file up to a month early, so a range that touches December also reads that file.
+ */
+const BEFORE_DECEMBER = { from: '2026-01-01', to: '2026-11-30' } as const;
+
 const calendarBody = buildCalendar({
   events: [
     allDayEvent({ uid: 'paper', summary: 'Altpapier', date: '20260814', endDate: '20260815' }),
@@ -105,47 +113,70 @@ describe('the Koblenz provider surface', () => {
     expect(ids).toContain('koblenz-stadtmitte');
   });
 
-  it('keeps an official area without a published calendar visible and without a manifest', async () => {
+  it('serves Horchheimer Höhe, which the operator does publish under an irregular file name', () => {
     const { provider } = createProvider();
-    const districts = await provider.getDistricts();
-    const withoutCalendar = districts.find((district) => district.name === 'Horchheimer Höhe');
+    const area = provider.findServiceArea('koblenz-horchheimer-hoehe');
 
-    // Present in the catalogue — hiding it would imply the municipality does not serve it — but with
-    // no manifest, which is what makes the API report it as unavailable.
-    expect(withoutCalendar).toBeDefined();
-    expect(provider.findManifest(withoutCalendar?.id ?? '')).toBeUndefined();
+    // Listed as without a calendar until 2026-12-20, because nobody had probed `ics-horch.-hoehe.ics`.
+    expect(area?.editions.map((edition) => edition.calendarUrl)).toEqual([
+      'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/entsorgungstermine-2026-digital/ics-horch.-hoehe.ics',
+      'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/entsorgungstermine-2027-digital/horchheimer-hoehe-2027.ics',
+    ]);
   });
 
-  it('resolves a distinct verified manifest for every area that has one', async () => {
+  it('resolves every area to its own editions, one per published year', async () => {
     const { provider } = createProvider();
     const districts = await provider.getDistricts();
-    const manifests = districts
-      .map((district) => provider.findManifest(district.id))
-      .filter((manifest) => manifest !== undefined);
+    const areas = districts
+      .map((district) => provider.findServiceArea(district.id))
+      .filter((area) => area !== undefined);
+    const editions = areas.flatMap((area) => area.editions);
 
-    expect(manifests).toHaveLength(33);
-    // No two areas share a calendar URL, so no area can serve another area's collection days.
-    expect(new Set(manifests.map((manifest) => manifest.calendarUrl)).size).toBe(manifests.length);
+    expect(areas).toHaveLength(34);
+    expect(editions).toHaveLength(68);
+    // No two editions share a calendar URL, so no area can serve another area's collection days.
+    expect(new Set(editions.map((edition) => edition.calendarUrl)).size).toBe(editions.length);
 
-    const neuendorf = provider.findManifest('koblenz-neuendorf');
-    const stadtmitte = provider.findManifest('koblenz-stadtmitte');
+    for (const area of areas) {
+      expect(
+        area.editions.map((edition) => [edition.editionId, edition.validFrom, edition.validTo]),
+      ).toEqual([
+        ['calendar-2026', '2026-01-01', '2026-12-31'],
+        ['calendar-2027', '2027-01-01', '2027-12-31'],
+      ]);
+      expect(area.editions.every((edition) => edition.serviceAreaId === area.serviceAreaId)).toBe(
+        true,
+      );
+    }
 
-    expect(neuendorf?.calendarUrl).toBe(
+    expect(
+      provider.findServiceArea('koblenz-neuendorf')?.editions.map((edition) => edition.calendarUrl),
+    ).toEqual([
       'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/entsorgungstermine-2026-digital/ics-neuendorf.ics',
-    );
-    expect(neuendorf?.calendarUrl).not.toBe(stadtmitte?.calendarUrl);
-    expect(neuendorf?.areaName).toBe('Neuendorf');
+      'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/entsorgungstermine-2027-digital/neuendorf-2027.ics',
+    ]);
+    expect(
+      provider
+        .findServiceArea('koblenz-industriegebiet-rheinhafen')
+        ?.editions.map((edition) => edition.calendarUrl),
+    ).toEqual([
+      'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/entsorgungstermine-2026-digital/ics-industriegebiet.ics',
+      'https://servicebetrieb.koblenz.de/abfallwirtschaft/entsorgungstermine-digital/entsorgungstermine-2027-digital/industriegebiet-2027.ics',
+    ]);
   });
 
-  it('records coverage per area rather than copying one area across the catalogue', () => {
+  it('records coverage per area and edition rather than copying one area across the catalogue', () => {
     const { provider } = createProvider();
-    const rheinhafen = provider.findManifest('koblenz-industriegebiet-rheinhafen');
-    const neuendorf = provider.findManifest('koblenz-neuendorf');
+    const rheinhafen = provider.findServiceArea('koblenz-industriegebiet-rheinhafen');
+    const neuendorf = provider.findServiceArea('koblenz-neuendorf');
 
-    // Verified against each area's own published calendar: the industrial estate publishes neither a
+    // Verified against each area's own published calendars: the industrial estate publishes neither a
     // hazardous collection nor a Christmas-tree collection, and declaring one would overstate it.
-    expect(rheinhafen?.coverage).toEqual(['paper', 'yellow_bag', 'green_waste']);
-    expect(neuendorf?.coverage).toEqual([
+    expect(rheinhafen?.editions.map((edition) => edition.coverage)).toEqual([
+      ['paper', 'yellow_bag', 'green_waste'],
+      ['paper', 'yellow_bag', 'green_waste'],
+    ]);
+    expect(neuendorf?.editions[1]?.coverage).toEqual([
       'paper',
       'yellow_bag',
       'green_waste',
@@ -157,24 +188,27 @@ describe('the Koblenz provider surface', () => {
 
   it.each([
     ['the verified area', AREA, true],
-    ['an area the operator lists without a calendar', 'koblenz-horchheimer-hoehe', false],
     ['an area this operator does not serve', 'trier-mitte', false],
-  ])('resolves a manifest for %s', (_reason, serviceAreaId, expected) => {
+  ])('resolves a source for %s', (_reason, serviceAreaId, expected) => {
     const { provider } = createProvider();
 
-    expect(provider.findManifest(serviceAreaId) !== undefined).toBe(expected);
+    expect(provider.findServiceArea(serviceAreaId) !== undefined).toBe(expected);
   });
 });
 
 describe('retrieving a schedule', () => {
   it('returns normalized events with full provenance from the manifest', async () => {
     const { provider } = createProvider();
-    const result = await provider.getCollectionSchedule(AREA);
+    const result = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
     expect(result.freshness).toBe('fresh');
     expect(result.retrievedAt).toBe(START.toISOString());
+    // The declared envelope of every edition, independent of the range asked about.
     expect(result.validFrom).toBe('2026-01-01');
-    expect(result.validTo).toBe('2026-12-31');
+    expect(result.validTo).toBe('2027-12-31');
+    expect(result.periods).toEqual([{ ...BEFORE_DECEMBER, state: 'fresh' }]);
+    // A range the 2027 edition cannot reach never reads it.
+    expect(result.editions.map((edition) => edition.editionId)).toEqual(['calendar-2026']);
     expect(result.provenance).toEqual({
       name: 'Kommunaler Servicebetrieb',
       landingPageUrl:
@@ -188,7 +222,7 @@ describe('retrieving a schedule', () => {
 
   it('expands the combined entry, so two upstream entries yield three events', async () => {
     const { provider } = createProvider();
-    const { events } = await provider.getCollectionSchedule(AREA);
+    const { events } = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
     expect(events).toHaveLength(3);
     expect(events.map((event) => event.type).toSorted()).toEqual([
@@ -200,7 +234,7 @@ describe('retrieving a schedule', () => {
 
   it('never exposes the calendar download URL in its provenance', async () => {
     const { provider } = createProvider();
-    const result = await provider.getCollectionSchedule(AREA);
+    const result = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
     expect(JSON.stringify(result)).not.toContain('ics-stadtmitte.ics');
     expect(result.provenance.landingPageUrl).not.toContain('.ics');
@@ -210,7 +244,7 @@ describe('retrieving a schedule', () => {
     const { provider } = createProvider(
       buildCalendar({ events: [allDayEvent({ summary: 'Altpapier', date: '20260814' })] }),
     );
-    const result = await provider.getCollectionSchedule(AREA);
+    const result = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
     expect(result.events).toHaveLength(1);
     // Only paper came back, but the source still covers six waste types.
@@ -220,40 +254,62 @@ describe('retrieving a schedule', () => {
   it('serves a second request inside the TTL without another upstream request', async () => {
     const { provider, fake, clock } = createProvider();
 
-    const first = await provider.getCollectionSchedule(AREA);
+    const first = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
     clock.advance(FRESH_TTL_MS - 1);
 
-    const second = await provider.getCollectionSchedule(AREA);
+    const second = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
     expect(fake.callCount()).toBe(1);
     // The identical retrieval timestamp is the observable proof the cache served it.
     expect(second.retrievedAt).toBe(first.retrievedAt);
   });
 
-  it('propagates an upstream failure when nothing has ever been retrieved', async () => {
+  it('reports an upstream failure per edition when nothing has ever been retrieved', async () => {
     const fake = createFakeFetch([{ status: 503 }]);
     const provider = createKoblenzScheduleProvider({
       fetch: fake.fetch,
       clock: createMutableClock(START),
     });
+    const result = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
-    await expect(provider.getCollectionSchedule(AREA)).rejects.toMatchObject({
-      kind: 'unavailable',
-      reason: 'status-rejected',
-    });
+    expect(result.events).toEqual([]);
+    expect(result.retrievedAt).toBeUndefined();
+    expect(result.periods).toEqual([{ ...BEFORE_DECEMBER, state: 'unavailable' }]);
+    expect(result.editions).toMatchObject([
+      {
+        editionId: 'calendar-2026',
+        status: 'failed',
+        failure: { kind: 'unavailable', reason: 'status-rejected' },
+      },
+    ]);
   });
 
-  it('propagates a content failure as invalid rather than unavailable', async () => {
+  it('reports a content failure as invalid rather than unavailable', async () => {
     const fake = createFakeFetch([{ body: buildCalendar({ zoneLines: [] }) }]);
     const provider = createKoblenzScheduleProvider({
       fetch: fake.fetch,
       clock: createMutableClock(START),
     });
+    const result = await provider.getCollectionSchedule(AREA, BEFORE_DECEMBER);
 
-    await expect(provider.getCollectionSchedule(AREA)).rejects.toMatchObject({
-      kind: 'invalid',
-      reason: 'zone-missing',
-    });
+    expect(result.periods).toEqual([{ ...BEFORE_DECEMBER, state: 'invalid' }]);
+    expect(result.editions).toMatchObject([
+      { status: 'failed', failure: { kind: 'invalid', reason: 'zone-missing' } },
+    ]);
+  });
+
+  it('also reads the 2027 edition for a range reaching December, and refuses a 2026 body served there', async () => {
+    const { provider, fake } = createProvider();
+    const result = await provider.getCollectionSchedule(AREA, YEAR_2026);
+
+    expect(fake.callCount()).toBe(2);
+    // The fake answers both addresses with the same 2026 calendar, which cannot be the 2027 file.
+    expect(result.editions).toMatchObject([
+      { editionId: 'calendar-2026', status: 'read' },
+      { editionId: 'calendar-2027', status: 'failed', failure: { reason: 'edition-mismatch' } },
+    ]);
+    // 2026 itself is answered in full; the 2027 file is not responsible for any day of it.
+    expect(result.periods).toEqual([{ ...YEAR_2026, state: 'fresh' }]);
   });
 });

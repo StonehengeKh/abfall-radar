@@ -1,50 +1,45 @@
 import type { District } from '@abfall-radar/domain';
 import {
-  type CollectionSourceManifest,
   type OfficialScheduleProvider,
-  type OfficialScheduleResult,
+  type ServiceAreaSource,
   SourceFailureError,
-  toSourceCoverage,
-  toSourceProvenance,
 } from '../../source';
-import { parseCalendar } from '../calendar';
 import { type Clock, type FetchLike, systemClock, systemFetch } from '../dependencies';
-import { normalizeCalendar } from '../normalize';
-import { retrieveCalendar } from '../retrieval';
-import { createScheduleCache } from '../source-cache';
+import { createOfficialScheduleReader, type OfficialScheduleReader } from '../official-schedule';
 import {
   KOBLENZ_CITY_ID,
   KOBLENZ_CITY_NAME,
   KOBLENZ_PROVIDER_ID,
   KOBLENZ_PROVIDER_NAME,
-  koblenzManifests,
+  koblenzServiceAreas,
   koblenzUnavailableAreas,
 } from './manifest';
 import { koblenzSummaryMapping } from './summary-mapping';
 
 /**
- * The `koblenz-servicebetrieb` adapter: retrieval, caching, parsing, and normalization composed behind
- * the official provider contract.
+ * The `koblenz-servicebetrieb` adapter: the generic official-schedule reader composed with Koblenz data.
  *
- * All Koblenz-specific knowledge lives in this folder — the manifest and the summary table. The
- * surrounding modules are manifest-driven and carry no municipal name, so a second municipality is a
- * new folder rather than a change to the ingestion machinery.
+ * All Koblenz-specific knowledge lives in this folder — the manifest and the summary table. Retrieval,
+ * caching, parsing, normalization and the reconciliation of concurrent editions are manifest-driven and
+ * carry no municipal name or year, so a second municipality is a new folder rather than a change to the
+ * ingestion machinery, and a new year is new manifest data rather than a change to any code.
  */
 
 export interface KoblenzProviderOptions {
+  readonly reader?: OfficialScheduleReader;
   readonly fetch?: FetchLike;
   readonly clock?: Clock;
 }
 
-const toDistrict = (manifest: CollectionSourceManifest): District => ({
-  id: manifest.serviceAreaId,
+const toDistrict = (area: ServiceAreaSource): District => ({
+  id: area.serviceAreaId,
   cityId: KOBLENZ_CITY_ID,
-  city: manifest.locality,
+  city: area.locality,
   // Official naming wins. The identifier coinciding with a demo district is a consequence of the area
   // genuinely being called Stadtmitte; service areas are namespaced by provider, so the two never
   // collide and the demo entry is left exactly as it is.
-  name: manifest.areaName,
-  providerId: manifest.providerId,
+  name: area.areaName,
+  providerId: area.providerId,
 });
 
 /**
@@ -56,7 +51,7 @@ const toDistrict = (manifest: CollectionSourceManifest): District => ({
  * as another's.
  */
 const koblenzDistricts: readonly District[] = [
-  ...koblenzManifests.map(toDistrict),
+  ...koblenzServiceAreas.map(toDistrict),
   ...koblenzUnavailableAreas.map((area) => ({
     id: `${KOBLENZ_CITY_ID}-${area.slug}`,
     cityId: KOBLENZ_CITY_ID,
@@ -67,21 +62,20 @@ const koblenzDistricts: readonly District[] = [
 ].sort((left, right) => left.name.localeCompare(right.name, 'de'));
 
 export const createKoblenzScheduleProvider = ({
+  reader: committed,
   fetch: fetchImpl = systemFetch,
   clock = systemClock,
 }: KoblenzProviderOptions = {}): OfficialScheduleProvider => {
-  const cache = createScheduleCache({
-    clock,
-    refresh: async (manifest) => {
-      const body = await retrieveCalendar({ manifest, fetch: fetchImpl });
-      const calendar = parseCalendar(body, manifest);
+  const reader =
+    committed ??
+    createOfficialScheduleReader({
+      fetch: fetchImpl,
+      clock,
+      mapping: koblenzSummaryMapping,
+    });
 
-      return normalizeCalendar({ manifest, mapping: koblenzSummaryMapping, calendar });
-    },
-  });
-
-  const findManifest = (serviceAreaId: string): CollectionSourceManifest | undefined =>
-    koblenzManifests.find((manifest) => manifest.serviceAreaId === serviceAreaId);
+  const findServiceArea = (serviceAreaId: string): ServiceAreaSource | undefined =>
+    koblenzServiceAreas.find((area) => area.serviceAreaId === serviceAreaId);
 
   return {
     id: KOBLENZ_PROVIDER_ID,
@@ -91,29 +85,18 @@ export const createKoblenzScheduleProvider = ({
       return [...koblenzDistricts];
     },
 
-    findManifest,
+    findServiceArea,
 
-    async getCollectionSchedule(serviceAreaId): Promise<OfficialScheduleResult> {
-      const manifest = findManifest(serviceAreaId);
+    async getCollectionSchedule(serviceAreaId, range) {
+      const area = findServiceArea(serviceAreaId);
 
-      if (manifest === undefined) {
+      if (area === undefined) {
         // Unreachable through the HTTP surface, which resolves the area first. Guarded anyway so a
         // direct caller cannot retrieve an area this provider does not serve.
         throw new SourceFailureError('event-invalid');
       }
 
-      const cached = await cache.read(manifest);
-
-      return {
-        events: cached.events,
-        provenance: toSourceProvenance(manifest),
-        coverage: toSourceCoverage(manifest),
-        retrievedAt: cached.retrievedAt.toISOString(),
-        validFrom: manifest.validFrom,
-        validTo: manifest.validTo,
-        freshness: cached.freshness,
-        ...(cached.staleWarning === undefined ? {} : { staleWarning: cached.staleWarning }),
-      };
+      return reader.read(area, range);
     },
   };
 };

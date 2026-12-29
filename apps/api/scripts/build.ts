@@ -13,6 +13,7 @@ const EXTERNAL = [
   '@fastify/swagger-ui',
   '@fastify/type-provider-zod',
   'fastify',
+  'pg',
   'zod',
 ];
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { compareTimestamps } from './timestamp';
 
 export const WasteTypeSchema = z.enum([
   'residual',
@@ -32,10 +33,18 @@ export const TimeWindowTimingSchema = z
     endsAt: z.iso.datetime(),
     timeZone: z.string().min(1),
   })
-  .refine(({ startsAt, endsAt }) => Date.parse(endsAt) >= Date.parse(startsAt), {
-    error: 'endsAt must not precede startsAt.',
-    path: ['endsAt'],
-  });
+  // Compared at full precision: `Date.parse` truncates below a millisecond, so `.0002Z` → `.0001Z` passed it.
+  .refine(
+    ({ startsAt, endsAt }) => {
+      const order = compareTimestamps(startsAt, endsAt);
+
+      return order.ok && order.order !== 1;
+    },
+    {
+      error: 'endsAt must not precede startsAt.',
+      path: ['endsAt'],
+    },
+  );
 
 export const CollectionTimingSchema = z.union([AllDayTimingSchema, TimeWindowTimingSchema]);
 

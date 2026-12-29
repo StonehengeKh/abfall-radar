@@ -7,6 +7,7 @@ import type {
   ScheduleProvenance,
 } from '@/src/messaging/contract';
 import type { SourceWindow } from './capability';
+import type { UncoveredPeriod } from './coverage-periods';
 import { isWithinRange, type RangeCoverage } from './schedule-range';
 
 /**
@@ -64,6 +65,11 @@ export type ScheduleView =
       readonly events: CollectionEvent[];
       readonly provenance: ScheduleProvenance;
       readonly displayRange: SourceWindow;
+      /**
+       * Hidden days, including gaps inside a browsing range. Empty when the response
+       * was complete for everything asked.
+       */
+      readonly uncovered: readonly UncoveredPeriod[];
     }
   /**
    * A restored cache entry. Always labelled with its own retrieval time and never as fresh, and it states
@@ -94,6 +100,16 @@ export type ScheduleView =
     }
   /** The source publishes no calendar for the current period. Not an error and not an empty schedule. */
   | { readonly kind: 'range_not_covered' }
+  /**
+   * The worker decided that no requested day may be presented — two valid answers contradict each other about them, or
+   * nothing readable is known — and names each period with its reason. Ranked above anything restored: a restore read
+   * before the decision is exactly what kept a disputed day on screen (closure review of revision 3, finding D).
+   */
+  | {
+      readonly kind: 'withheld';
+      readonly storageFailure?: true;
+      readonly periods: readonly UncoveredPeriod[];
+    }
   /** Nothing trustworthy is available at all. */
   | { readonly kind: 'error'; readonly failure: GatewayFailure };
 
@@ -215,6 +231,7 @@ export const deriveScheduleView = ({
       events,
       provenance: phase.schedule.provenance,
       displayRange: phase.schedule.servedRange,
+      uncovered: phase.schedule.uncovered ?? [],
     };
   }
 
@@ -222,6 +239,14 @@ export const deriveScheduleView = ({
   // with its own storage time and the coverage of the range that was requested.
   if (phase.kind === 'retained_newer_cache') {
     return cachedView(phase.restored, 'retained_newer') ?? UNUSABLE;
+  }
+
+  if (phase.kind === 'failed' && phase.failure.kind === 'withheld') {
+    return {
+      kind: 'withheld',
+      ...(phase.failure.storageFailure ? { storageFailure: true as const } : {}),
+      periods: phase.failure.periods,
+    };
   }
 
   if (

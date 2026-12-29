@@ -27,6 +27,9 @@ type ProblemCode =
   | 'PROVIDER_NOT_FOUND'
   | 'SERVICE_AREA_NOT_FOUND'
   | 'COLLECTION_EVENTS_NOT_AVAILABLE'
+  | 'SERVICE_BUSY'
+  | 'STORAGE_UNAVAILABLE'
+  | 'SOURCE_NOT_VERIFIED'
   | 'UPSTREAM_SOURCE_UNAVAILABLE'
   | 'UPSTREAM_SOURCE_INVALID';
 
@@ -90,6 +93,14 @@ export interface PopupMessages {
     readonly rangeNotCoveredTitle: string;
     readonly rangeNotCoveredBody: string;
     readonly errorTitle: string;
+    /**
+     * No requested day can be presented: two valid official answers contradict each other about them, or nothing
+     * readable is known. Shown instead of any stored schedule, with each period named.
+     */
+    readonly withheldTitle: string;
+    readonly scheduleStorageFailure: string;
+    readonly withheldBody: string;
+    readonly unverifiedPeriod: (period: string) => string;
     readonly supportReference: string;
     readonly retry: string;
     readonly emptyTitle: string;
@@ -103,6 +114,7 @@ export interface PopupMessages {
     readonly liveStale: string;
     readonly cached: Record<CachedReason, string>;
     readonly rangeNotCovered: string;
+    readonly withheld: string;
     readonly error: string;
   };
   readonly status: {
@@ -118,6 +130,7 @@ export interface PopupMessages {
     readonly timeout: string;
     readonly cancelled: string;
     readonly invalid_response: string;
+    readonly withheld: string;
     readonly unsupported_message: string;
     readonly problems: Record<ProblemCode, string>;
     readonly generic: string;
@@ -143,8 +156,30 @@ export interface PopupMessages {
     readonly unavailable: string;
     readonly notOffered: string;
     readonly limitedCoverage: (date: string) => string;
+    /**
+     * The same horizon, when a collection the operator moved past it lands there after all.
+     *
+     * The published record still stops on that date — one moved date does not extend complete
+     * coverage — but one of those dates is on screen beside this line, so the plain sentence would be
+     * disproved by the list it sits under.
+     */
+    readonly limitedCoverageWithArrivals: (date: string) => string;
     readonly unverified: string;
-    readonly changed: string;
+    /** Takes the period actually withheld; the rest of the list is still on screen beside it. */
+    readonly changed: (period: string) => string;
+    /** Takes a period no published rule describes, when it is not simply the end of what is covered. */
+    readonly coverageGap: (period: string) => string;
+    /**
+     * The same period, when a collection the operator moved into it lands there after all.
+     *
+     * A period with no nominal rules can still receive a date, and one of those dates is on screen
+     * beside this line. Saying nothing is calculated for the period would be disproved by the list.
+     */
+    readonly coverageGapWithArrivals: (period: string) => string;
+    /** Takes the period two published statements disagree about, which is not a superseded table. */
+    readonly ambiguous: (period: string) => string;
+    /** The label on each applicable edition's published table, taking that edition's year. */
+    readonly sourceLink: (year: string) => string;
     readonly weekdays: Record<1 | 2 | 3 | 4 | 5 | 6 | 7, string>;
   };
   readonly settings: {
@@ -230,6 +265,12 @@ const de: PopupMessages = {
     rangeNotCoveredBody:
       'Die offizielle Quelle veröffentlicht für den aktuellen Zeitraum keine Termine. Sobald der Betrieb den nächsten Zeitraum veröffentlicht, erscheinen die Termine hier.',
     errorTitle: 'Termine nicht verfügbar',
+    withheldTitle: 'Termine zurückgehalten',
+    scheduleStorageFailure:
+      'Der lokale Speicher konnte nicht gelesen oder aktualisiert werden. Die Termine bleiben ausgeblendet.',
+    withheldBody:
+      'AbfallRadar konnte die Termine nicht zuverlässig bestätigen. Bitte versuche es erneut.',
+    unverifiedPeriod: (period) => `Termine für ${period} konnten nicht bestätigt werden.`,
     supportReference: 'Referenz für den Support:',
     retry: 'Erneut versuchen',
     emptyTitle: 'Keine Abholung in diesem Zeitraum',
@@ -250,6 +291,7 @@ const de: PopupMessages = {
         'Die Aktualisierung hat einen älteren Abruf der Quelle geliefert. Der neuere gespeicherte Stand wird weiterhin angezeigt.',
     },
     rangeNotCovered: 'Für diesen Zeitraum veröffentlicht die Quelle keinen Kalender.',
+    withheld: 'Für den gewählten Zeitraum können keine gesicherten Termine angezeigt werden.',
     error: 'Die Termine konnten nicht geladen werden.',
   },
   status: {
@@ -274,6 +316,7 @@ const de: PopupMessages = {
     timeout: 'Die Anfrage an die AbfallRadar-API hat zu lange gedauert.',
     cancelled: 'Die Anfrage wurde abgebrochen.',
     invalid_response: 'Die Antwort der AbfallRadar-API war unlesbar.',
+    withheld: 'Für diesen Zeitraum können keine gesicherten Termine angezeigt werden.',
     unsupported_message: 'Die Erweiterung konnte die Termine nicht abrufen.',
     problems: {
       PROVIDER_NOT_FOUND:
@@ -281,6 +324,9 @@ const de: PopupMessages = {
       SERVICE_AREA_NOT_FOUND: 'Dieses Sammelgebiet ist nicht mehr verfügbar. Bitte wähle es neu.',
       COLLECTION_EVENTS_NOT_AVAILABLE:
         'Für dieses Sammelgebiet veröffentlicht der Betrieb keinen offiziellen Kalender.',
+      SERVICE_BUSY: 'Zurzeit gibt es zu viele Anfragen. Bitte versuche es gleich noch einmal.',
+      STORAGE_UNAVAILABLE: 'Die gespeicherten Termine sind vorübergehend nicht abrufbar.',
+      SOURCE_NOT_VERIFIED: 'Die Regeln für die Tonnen sind derzeit nicht bestätigt.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'Die offizielle Quelle ist derzeit nicht erreichbar.',
       UPSTREAM_SOURCE_INVALID: 'Die offizielle Quelle konnte nicht ausgewertet werden.',
     },
@@ -292,8 +338,8 @@ const de: PopupMessages = {
       'Für diese beiden Tonnen veröffentlicht der Betrieb keinen digitalen Kalender. Mit deinem Abfuhrtag werden die Termine aus den veröffentlichten Regeln berechnet.',
     enable: 'Termine berechnen',
     chooseWeekday: 'Abfuhrtag wählen',
-    confirm: 'Abfuhrtag bestätigen',
-    change: 'Abfuhrtag ändern',
+    confirm: 'Angaben bestätigen',
+    change: 'Angaben ändern',
     weekdayLabel: 'Regulärer Abfuhrtag',
     weekdayHint: 'Den Abfuhrtag deines Haushalts nennt dir der Betrieb unter 0261 129-4545.',
     disable: 'Nicht mehr anzeigen',
@@ -302,9 +348,18 @@ const de: PopupMessages = {
     notOffered: 'Für diesen Betrieb liegen keine Regeln für diese Tonnen vor.',
     limitedCoverage: (date) =>
       `Berechnet bis ${withSentencePeriod(date)} Für die Zeit danach hat der Betrieb noch keine Feiertagsverlegungen veröffentlicht.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Berechnet bis ${withSentencePeriod(date)} Danach werden nur Termine berechnet, die der Betrieb ausdrücklich dorthin verlegt hat.`,
     unverified: 'Die veröffentlichten Regeln konnten gerade nicht geprüft werden.',
-    changed:
-      'Der Betrieb hat die Regeln geändert. Diese Termine sind nicht mehr aktuell und werden nicht angezeigt.',
+    changed: (period) =>
+      `Der Betrieb hat die Regeln geändert. Für ${period} sind die Termine nicht mehr aktuell und werden nicht angezeigt.`,
+    coverageGap: (period) =>
+      `Für ${period} liegen keine veröffentlichten Regeln vor. Für diesen Zeitraum werden keine Termine berechnet.`,
+    coverageGapWithArrivals: (period) =>
+      `Für ${period} liegen keine veröffentlichten Regeln vor. Berechnet werden nur Termine, die der Betrieb ausdrücklich in diesen Zeitraum verlegt hat.`,
+    ambiguous: (period) =>
+      `Die veröffentlichten Regeln widersprechen sich für ${period}. Diese Termine werden nicht angezeigt.`,
+    sourceLink: (year) => `Veröffentlichte Regeln ${year} öffnen`,
     weekdays: {
       1: 'Montag',
       2: 'Dienstag',
@@ -395,6 +450,10 @@ const en: PopupMessages = {
     rangeNotCoveredBody:
       'The official source publishes no dates for the current period. Once the operator publishes the next period, the dates will appear here.',
     errorTitle: 'Dates not available',
+    withheldTitle: 'Dates withheld',
+    scheduleStorageFailure: 'Local storage could not be read or updated. Dates are hidden for now.',
+    withheldBody: 'AbfallRadar could not verify these dates. Please try again.',
+    unverifiedPeriod: (period) => `Collection dates for ${period} could not be verified.`,
     supportReference: 'Support reference:',
     retry: 'Try again',
     emptyTitle: 'No collection in this period',
@@ -414,6 +473,7 @@ const en: PopupMessages = {
         'The refresh returned an older retrieval of the source. The newer stored version is still shown.',
     },
     rangeNotCovered: 'The source publishes no calendar for this period.',
+    withheld: 'No confirmed dates can be shown for the selected period.',
     error: 'The dates could not be loaded.',
   },
   status: {
@@ -437,12 +497,16 @@ const en: PopupMessages = {
     timeout: 'The request to the AbfallRadar API took too long.',
     cancelled: 'The request was cancelled.',
     invalid_response: 'The response from the AbfallRadar API could not be read.',
+    withheld: 'No confirmed dates can be shown for this period.',
     unsupported_message: 'The extension could not retrieve the dates.',
     problems: {
       PROVIDER_NOT_FOUND: 'This waste operator is no longer available. Please choose it again.',
       SERVICE_AREA_NOT_FOUND: 'This district is no longer available. Please choose it again.',
       COLLECTION_EVENTS_NOT_AVAILABLE:
         'The operator publishes no official calendar for this district.',
+      SERVICE_BUSY: 'The service is busy. Please try again shortly.',
+      STORAGE_UNAVAILABLE: 'Saved schedules are temporarily unavailable.',
+      SOURCE_NOT_VERIFIED: 'The household rules are not currently verified.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'The official source is unreachable at the moment.',
       UPSTREAM_SOURCE_INVALID: 'The official source could not be read.',
     },
@@ -454,8 +518,8 @@ const en: PopupMessages = {
       'The operator publishes no digital calendar for these two bins. With your collection weekday, the dates are calculated from the published rules.',
     enable: 'Calculate these dates',
     chooseWeekday: 'Choose a weekday',
-    confirm: 'Confirm weekday',
-    change: 'Change weekday',
+    confirm: 'Confirm details',
+    change: 'Edit details',
     weekdayLabel: 'Regular collection weekday',
     weekdayHint: 'The operator tells you your household’s collection day on 0261 129-4545.',
     disable: 'Stop showing these',
@@ -464,9 +528,18 @@ const en: PopupMessages = {
     notOffered: 'No rules for these bins are available for this operator.',
     limitedCoverage: (date) =>
       `Calculated to ${withSentencePeriod(date)} The operator has not published holiday changes beyond that yet.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Calculated to ${withSentencePeriod(date)} Beyond that, only collections the operator has expressly moved there are calculated.`,
     unverified: 'The published rules could not be checked just now.',
-    changed:
-      'The operator has changed the rules. These dates are no longer current and are not shown.',
+    changed: (period) =>
+      `The operator has changed the rules. The dates for ${period} are no longer current and are not shown.`,
+    coverageGap: (period) =>
+      `No published rules cover ${period}. No dates are calculated for that period.`,
+    coverageGapWithArrivals: (period) =>
+      `No published rules cover ${period}. Only collections the operator has expressly moved into it are calculated.`,
+    ambiguous: (period) =>
+      `The published rules contradict each other for ${period}. Those dates are not shown.`,
+    sourceLink: (year) => `Open the published ${year} rules`,
     weekdays: {
       1: 'Monday',
       2: 'Tuesday',
@@ -556,6 +629,11 @@ const uk: PopupMessages = {
     rangeNotCoveredBody:
       'Офіційне джерело не публікує дат на поточний період. Щойно оператор опублікує наступний період, дати з’являться тут.',
     errorTitle: 'Дати недоступні',
+    withheldTitle: 'Дати приховано',
+    scheduleStorageFailure:
+      'Не вдалося прочитати або оновити локальні дані. Дати тимчасово приховано.',
+    withheldBody: 'Не вдалося перевірити дати в AbfallRadar. Спробуйте ще раз.',
+    unverifiedPeriod: (period) => `Дати вивезення за період ${period} не вдалося підтвердити.`,
     supportReference: 'Ідентифікатор для підтримки:',
     retry: 'Спробувати ще раз',
     emptyTitle: 'У цьому періоді вивезення немає',
@@ -575,6 +653,7 @@ const uk: PopupMessages = {
         'Оновлення повернуло старіше отримання з джерела. Новішу збережену версію показано й надалі.',
     },
     rangeNotCovered: 'Джерело не публікує календар на цей період.',
+    withheld: 'Для вибраного періоду не можна показати підтверджені дати.',
     error: 'Не вдалося завантажити дати.',
   },
   status: {
@@ -598,11 +677,15 @@ const uk: PopupMessages = {
     timeout: 'Запит до API AbfallRadar тривав надто довго.',
     cancelled: 'Запит скасовано.',
     invalid_response: 'Відповідь API AbfallRadar не вдалося прочитати.',
+    withheld: 'Для цього періоду не можна показати підтверджені дати.',
     unsupported_message: 'Розширенню не вдалося отримати дати.',
     problems: {
       PROVIDER_NOT_FOUND: 'Цей оператор більше недоступний. Оберіть його ще раз.',
       SERVICE_AREA_NOT_FOUND: 'Цей район більше недоступний. Оберіть його ще раз.',
       COLLECTION_EVENTS_NOT_AVAILABLE: 'Оператор не публікує офіційний календар для цього району.',
+      SERVICE_BUSY: 'Сервіс перевантажений. Спробуйте ще раз за мить.',
+      STORAGE_UNAVAILABLE: 'Збережені графіки тимчасово недоступні.',
+      SOURCE_NOT_VERIFIED: 'Правила вивезення побутових відходів наразі не підтверджено.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'Офіційне джерело зараз недоступне.',
       UPSTREAM_SOURCE_INVALID: 'Офіційне джерело не вдалося обробити.',
     },
@@ -614,8 +697,8 @@ const uk: PopupMessages = {
       'Для цих двох контейнерів оператор не публікує цифрового календаря. Знаючи ваш день вивезення, дати обчислюються за опублікованими правилами.',
     enable: 'Обчислити ці дати',
     chooseWeekday: 'Оберіть день',
-    confirm: 'Підтвердити день',
-    change: 'Змінити день',
+    confirm: 'Підтвердити дані',
+    change: 'Змінити дані',
     weekdayLabel: 'Звичайний день вивезення',
     weekdayHint: 'День вивезення для вашого домогосподарства оператор повідомляє за 0261 129-4545.',
     disable: 'Більше не показувати',
@@ -624,8 +707,18 @@ const uk: PopupMessages = {
     notOffered: 'Для цього оператора немає правил щодо цих контейнерів.',
     limitedCoverage: (date) =>
       `Обчислено до ${withSentencePeriod(date)} Перенесення через свята після цієї дати оператор ще не опублікував.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Обчислено до ${withSentencePeriod(date)} Після цієї дати обчислюються лише вивезення, які оператор прямо переніс туди.`,
     unverified: 'Опубліковані правила зараз не вдалося перевірити.',
-    changed: 'Оператор змінив правила. Ці дати вже не актуальні та не відображаються.',
+    changed: (period) =>
+      `Оператор змінив правила. Дати за ${period} вже не актуальні та не відображаються.`,
+    coverageGap: (period) =>
+      `Для періоду ${period} немає опублікованих правил. Дати за цей період не обчислюються.`,
+    coverageGapWithArrivals: (period) =>
+      `Для періоду ${period} немає опублікованих правил. Обчислюються лише вивезення, які підприємство прямо перенесло в цей період.`,
+    ambiguous: (period) =>
+      `Опубліковані правила суперечать одне одному для періоду ${period}. Ці дати не відображаються.`,
+    sourceLink: (year) => `Відкрити опубліковані правила за ${year}`,
     weekdays: {
       1: 'Понеділок',
       2: 'Вівторок',
@@ -715,6 +808,11 @@ const ru: PopupMessages = {
     rangeNotCoveredBody:
       'Официальный источник не публикует дат на текущий период. Как только оператор опубликует следующий период, даты появятся здесь.',
     errorTitle: 'Даты недоступны',
+    withheldTitle: 'Даты скрыты',
+    scheduleStorageFailure:
+      'Не удалось прочитать или обновить локальные данные. Даты временно скрыты.',
+    withheldBody: 'Не удалось проверить даты в AbfallRadar. Повторите попытку.',
+    unverifiedPeriod: (period) => `Даты вывоза за период ${period} не удалось подтвердить.`,
     supportReference: 'Идентификатор для поддержки:',
     retry: 'Повторить',
     emptyTitle: 'В этом периоде вывоза нет',
@@ -734,6 +832,7 @@ const ru: PopupMessages = {
         'Обновление вернуло более старое получение из источника. Более новая сохранённая версия по-прежнему показана.',
     },
     rangeNotCovered: 'Источник не публикует календарь на этот период.',
+    withheld: 'Для выбранного периода нельзя показать подтверждённые даты.',
     error: 'Не удалось загрузить даты.',
   },
   status: {
@@ -758,12 +857,16 @@ const ru: PopupMessages = {
     timeout: 'Запрос к API AbfallRadar длился слишком долго.',
     cancelled: 'Запрос отменён.',
     invalid_response: 'Ответ API AbfallRadar не удалось прочитать.',
+    withheld: 'Для этого периода нельзя показать подтверждённые даты.',
     unsupported_message: 'Расширению не удалось получить даты.',
     problems: {
       PROVIDER_NOT_FOUND: 'Этот оператор больше недоступен. Выберите его заново.',
       SERVICE_AREA_NOT_FOUND: 'Этот район больше недоступен. Выберите его заново.',
       COLLECTION_EVENTS_NOT_AVAILABLE:
         'Оператор не публикует официальный календарь для этого района.',
+      SERVICE_BUSY: 'Сервис перегружен. Повторите попытку чуть позже.',
+      STORAGE_UNAVAILABLE: 'Сохранённые расписания временно недоступны.',
+      SOURCE_NOT_VERIFIED: 'Правила вывоза бытовых отходов пока не подтверждены.',
       UPSTREAM_SOURCE_UNAVAILABLE: 'Официальный источник сейчас недоступен.',
       UPSTREAM_SOURCE_INVALID: 'Официальный источник не удалось обработать.',
     },
@@ -775,8 +878,8 @@ const ru: PopupMessages = {
       'Для этих двух контейнеров оператор не публикует цифровой календарь. Зная ваш день вывоза, даты рассчитываются по опубликованным правилам.',
     enable: 'Рассчитать эти даты',
     chooseWeekday: 'Выберите день',
-    confirm: 'Подтвердить день',
-    change: 'Изменить день',
+    confirm: 'Подтвердить данные',
+    change: 'Изменить данные',
     weekdayLabel: 'Обычный день вывоза',
     weekdayHint: 'День вывоза для вашего домохозяйства оператор сообщает по 0261 129-4545.',
     disable: 'Больше не показывать',
@@ -785,8 +888,18 @@ const ru: PopupMessages = {
     notOffered: 'Для этого оператора нет правил по этим контейнерам.',
     limitedCoverage: (date) =>
       `Рассчитано до ${withSentencePeriod(date)} Переносы из-за праздников после этой даты оператор ещё не опубликовал.`,
+    limitedCoverageWithArrivals: (date) =>
+      `Рассчитано до ${withSentencePeriod(date)} После этой даты рассчитываются только вывозы, которые оператор прямо перенёс туда.`,
     unverified: 'Опубликованные правила сейчас не удалось проверить.',
-    changed: 'Оператор изменил правила. Эти даты больше не актуальны и не показываются.',
+    changed: (period) =>
+      `Оператор изменил правила. Даты за ${period} больше не актуальны и не показываются.`,
+    coverageGap: (period) =>
+      `Для периода ${period} нет опубликованных правил. Даты за этот период не рассчитываются.`,
+    coverageGapWithArrivals: (period) =>
+      `Для периода ${period} нет опубликованных правил. Рассчитываются только вывозы, которые предприятие прямо перенесло в этот период.`,
+    ambiguous: (period) =>
+      `Опубликованные правила противоречат друг другу для периода ${period}. Эти даты не показываются.`,
+    sourceLink: (year) => `Открыть опубликованные правила за ${year}`,
     weekdays: {
       1: 'Понедельник',
       2: 'Вторник',

@@ -89,7 +89,7 @@ export const EventRow = ({
           </span>
         </div>
 
-        <div className="col-start-1 row-start-2 @min-[14rem]:col-start-2 @min-[14rem]:row-start-1">
+        <div className="col-start-1 row-start-2 @max-[9rem]:hidden @min-[14rem]:col-start-2 @min-[14rem]:row-start-1">
           <WasteIcon type={event.type} />
         </div>
 
@@ -107,7 +107,7 @@ export const EventRow = ({
         */}
         <div className="contents">
           <span
-            className="col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-medium text-ar-text wrap-anywhere @min-[14rem]:col-start-3 @min-[14rem]:row-start-1"
+            className="col-start-2 row-start-2 @max-[9rem]:col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-medium text-ar-text wrap-anywhere @min-[14rem]:col-start-3 @min-[14rem]:row-start-1"
             data-testid="event-row-title"
           >
             {messages.waste[event.type]}
@@ -121,7 +121,7 @@ export const EventRow = ({
 
           {event.collectionMode === 'mobile_drop_off' ? (
             <div
-              className="col-start-2 row-start-3 flex min-w-0 flex-col gap-0.5 self-start text-sm break-words text-ar-text-muted @min-[14rem]:col-start-3 @min-[14rem]:row-start-2"
+              className="col-start-2 row-start-3 @max-[9rem]:col-span-2 flex min-w-0 flex-col gap-0.5 self-start text-sm break-words text-ar-text-muted @min-[14rem]:col-start-3 @min-[14rem]:row-start-2"
               data-testid="event-row-details"
             >
               {window === null ? null : (

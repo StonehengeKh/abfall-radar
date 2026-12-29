@@ -1,4 +1,4 @@
-import type { HouseholdBinSetup } from '@abfall-radar/domain';
+import { eligibleHousehold } from '@abfall-radar/domain';
 import {
   type HouseholdScheduleResult,
   householdCollectionsIn,
@@ -24,6 +24,7 @@ import type { HouseholdSetup, ServiceAreaSelection } from '@/src/storage/setting
 export type HouseholdState =
   /** No weekday is confirmed for the selected district, so nothing is calculated. */
   | { readonly status: 'off' }
+  | { readonly status: 'ineligible'; readonly missing: boolean }
   | { readonly status: 'loading' }
   | {
       readonly status: 'ready';
@@ -75,7 +76,7 @@ export const useHousehold = ({
   const setup = setupAppliesTo(household, selection);
   const [rules, setRules] = useState<HouseholdRulesSummary | null>(null);
   const [failed, setFailed] = useState<{ readonly retryable: boolean } | null>(null);
-  const providerId = setup?.providerId ?? null;
+  const providerId = eligibleHousehold(setup, selection) ? setup.providerId : null;
 
   useEffect(() => {
     if (providerId === null) {
@@ -119,6 +120,8 @@ export const useHousehold = ({
   if (setup === null) {
     return { status: 'off' };
   }
+  if (!eligibleHousehold(setup, selection))
+    return { status: 'ineligible', missing: setup.profile === null || setup.profile === 'both' };
 
   if (failed !== null) {
     return { status: 'unavailable', retryable: failed.retryable };
@@ -128,21 +131,16 @@ export const useHousehold = ({
     return { status: 'loading' };
   }
 
-  const binSetup: HouseholdBinSetup = {
-    providerId: setup.providerId,
-    serviceAreaId: setup.serviceAreaId,
-    weekday: setup.weekday,
-  };
-
-  return { status: 'ready', rules, schedule: householdCollectionsIn(rules, binSetup, range) };
+  return { status: 'ready', rules, schedule: householdCollectionsIn(rules, setup, range) };
 };
 
 /**
- * Whether calculated collections may be shown at all.
+ * The calculated collections a surface may show.
  *
- * `changed` is the one verification state that means "these would be plausible and wrong": the operator
- * has published something other than what was transcribed, so the dates are withheld everywhere — the
- * dashboard, the list and the reminder — and the surface says why instead.
+ * Withholding happens inside the calculation now, and per edition: a year whose published source the
+ * operator has moved on from produces no dates, while the years beside it still do. Gating the whole
+ * schedule here would throw away a verified year because an unrelated one changed — which is exactly
+ * what happened when the operator published 2027 next to an untouched 2026.
  */
 export const calculatedToShow = (state: HouseholdState): HouseholdScheduleResult | null =>
-  state.status === 'ready' && state.rules.verification !== 'changed' ? state.schedule : null;
+  state.status === 'ready' ? state.schedule : null;

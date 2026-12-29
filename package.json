@@ -26,7 +26,13 @@
     "test": "turbo run test",
     "test:watch": "turbo run test:watch --parallel",
     "typecheck": "turbo run typecheck",
-    "verify:web-build-output-task": "node scripts/verify-web-build-output-task.mjs"
+    "verify:web-build-output-task": "node scripts/verify-web-build-output-task.mjs",
+    "sources:migrate": "pnpm --filter @abfall-radar/api sources:migrate",
+    "sources:maintain": "pnpm --filter @abfall-radar/api sources:maintain",
+    "sources:status": "pnpm --filter @abfall-radar/api sources:status",
+    "sources:check": "pnpm --filter @abfall-radar/api sources:check",
+    "sources:refresh": "pnpm --filter @abfall-radar/api sources:refresh",
+    "sources:test": "pnpm --filter @abfall-radar/api sources:test"
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",

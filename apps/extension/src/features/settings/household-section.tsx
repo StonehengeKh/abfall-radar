@@ -1,3 +1,4 @@
+import { HouseholdProfileChoices } from '@abfall-radar/ui';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useCopy } from '@/src/i18n/copy';
 import type { HouseholdSetup, ServiceAreaSelection } from '@/src/storage/settings';
@@ -5,15 +6,7 @@ import type { HouseholdSetup, ServiceAreaSelection } from '@/src/storage/setting
 /**
  * Switching the calculated household bins on, in Settings, for the district being edited.
  *
- * One question — the weekday — because that is the only part the operator does not publish. Everything
- * said around it exists so nobody mistakes a calculated date for a published one: the intro says where
- * the dates come from, and the hint says where the weekday itself comes from, which is a telephone call.
- *
- * **Enabling is not confirming.** Pressing Enable opens an *unconfirmed* draft whose weekday is
- * deliberately empty: there is no weekday that could be right by default, and a preselected Monday that
- * somebody saves without looking is the extension recording a guess as though the household had stated
- * it. So the select starts on a placeholder that cannot be saved, and only choosing a weekday and
- * pressing Confirm writes a setup into the draft.
+ * Both answers are local to the current district. Calculation needs both explicit answers.
  *
  * Edits the **draft**, like every other control on this surface. Nothing reaches storage until Save, and
  * the weekday is stored with the district it was confirmed for, so it can never be applied to another.
@@ -25,10 +18,10 @@ const WEEKDAYS: readonly (1 | 2 | 3 | 4 | 5 | 6 | 7)[] = [1, 2, 3, 4, 5, 6, 7];
 const UNCHOSEN = '';
 
 const FIELD =
-  'mt-2 min-h-11 w-full rounded-ar-md border border-ar-border bg-ar-surface-muted px-3.5 py-3 text-sm font-medium text-ar-text outline-none transition focus:border-ar-brand focus:ring-3 focus:ring-ar-brand-soft motion-reduce:transition-none';
+  'mt-2 min-h-11 w-full rounded-ar-md border border-ar-border bg-ar-surface-muted px-[min(0.875rem,4vw)] py-3 text-sm font-medium text-ar-text outline-none transition focus:border-ar-brand focus:ring-3 focus:ring-ar-brand-soft motion-reduce:transition-none';
 
 const BUTTON =
-  'mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-ar-md border border-ar-border bg-ar-surface px-3.5 py-2 text-sm font-semibold text-ar-text transition hover:border-ar-text-muted focus-visible:outline-ar-focus motion-reduce:transition-none';
+  'mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-ar-md border border-ar-border bg-ar-surface px-[min(0.875rem,4vw)] py-2 text-sm font-semibold text-ar-text transition hover:border-ar-text-muted focus-visible:outline-ar-focus motion-reduce:transition-none';
 
 export const HouseholdSection = ({
   household,
@@ -44,6 +37,8 @@ export const HouseholdSection = ({
   const copy = messages.household;
   const fieldId = useId();
   const hintId = useId();
+  const [profile, setProfile] = useState<HouseholdSetup['profile']>(null);
+
   /** A setup for another district is not this district's setting, so the section reads as off. */
   const active =
     household !== null &&
@@ -60,6 +55,7 @@ export const HouseholdSection = ({
    */
   const [choosing, setChoosing] = useState(false);
   const [chosen, setChosen] = useState<string>(UNCHOSEN);
+  const incomplete = profile === null || chosen === UNCHOSEN;
   const chooserRef = useRef<HTMLSelectElement>(null);
   const changeRef = useRef<HTMLButtonElement>(null);
   const enableRef = useRef<HTMLButtonElement>(null);
@@ -111,7 +107,8 @@ export const HouseholdSection = ({
   }, [pendingFocus]);
 
   const openChooser = (from: HouseholdSetup | null) => {
-    setChosen(from === null ? UNCHOSEN : String(from.weekday));
+    setProfile(from?.profile ?? null);
+    setChosen(from?.weekday ? String(from.weekday) : UNCHOSEN);
     setChoosing(true);
     setPendingFocus('chooser');
   };
@@ -144,17 +141,21 @@ export const HouseholdSection = ({
         <p className="mt-2 text-xs text-ar-text-muted" id={hintId}>
           {copy.weekdayHint}
         </p>
+        <HouseholdProfileChoices copy={copy} value={profile} onChange={setProfile} />
         <button
-          className={BUTTON}
+          className={`${BUTTON} disabled:opacity-60`}
           data-testid="household-confirm"
-          // Nothing to confirm until a weekday has actually been chosen.
-          disabled={chosen === UNCHOSEN}
+          disabled={incomplete}
           onClick={() => {
-            if (chosen === UNCHOSEN) {
+            if (incomplete) {
               return;
             }
 
-            onChange({ ...selection, weekday: Number(chosen) as HouseholdSetup['weekday'] });
+            onChange({
+              ...selection,
+              profile,
+              weekday: Number(chosen) as HouseholdSetup['weekday'],
+            });
             setChoosing(false);
             // Confirm is about to unmount; Change is the control that takes its place.
             setPendingFocus('confirmed');
@@ -168,7 +169,7 @@ export const HouseholdSection = ({
 
   return (
     <section
-      className="mt-3 rounded-ar-xl border border-ar-border bg-ar-surface p-4 shadow-ar-sm"
+      className="mt-3 rounded-ar-xl border border-ar-border min-w-0 wrap-anywhere bg-ar-surface p-[min(1rem,4vw)] shadow-ar-sm"
       data-testid="household-section"
     >
       <p className="text-sm font-semibold">{copy.heading}</p>
@@ -189,7 +190,11 @@ export const HouseholdSection = ({
       ) : (
         <>
           <p className="mt-3 text-sm" data-testid="household-confirmed">
-            {copy.weekdayLabel}: <strong>{copy.weekdays[active.weekday]}</strong>
+            <strong>{active.profile ? copy[active.profile] : copy.completeProfile}</strong>
+            {active.weekday && <> · {copy.weekdays[active.weekday]}</>}
+            {active.profile && active.profile !== 'both' && (
+              <span className="mt-2 block">{copy.unsupportedProfile}</span>
+            )}
           </p>
           <div className="flex flex-wrap gap-2">
             <button
