@@ -63,6 +63,8 @@ export const connectionOptions = (raw: string | undefined) => {
   }
 };
 
+export const QUERY_TIMEOUT_MS = 4500;
+
 export const openPool = (url: string | undefined) => {
   const pool = new Pool({
     ...connectionOptions(url),
@@ -72,7 +74,7 @@ export const openPool = (url: string | undefined) => {
     statement_timeout: 3500,
     lock_timeout: 2000,
     idle_in_transaction_session_timeout: 5000,
-    query_timeout: 4500,
+    query_timeout: QUERY_TIMEOUT_MS,
     application_name: 'abfall-radar-sources',
   });
   // An idle client can be removed by the server. Never log the driver error or its connection details.

@@ -277,7 +277,9 @@ markup checks live in `koblenz/publication.ts`. The provider binds listing ident
 distinguishes successful advisory findings from blocked evidence and technical failures.
 `sources/readiness.ts` checks indexed PostgreSQL heads and a real calendar projection at
 `/ready`. API-only `sources/read-budget.ts` groups pending scopes before SQL dispatch,
-limits work per process and confirms version hints before reusing decoded evidence.
+limits each slice to six full publications and allows conditional checks alongside them.
+`sources/store.ts` confirms immutable evidence or returns current metadata for the
+same publication. The reader rechecks each caller's coverage and freshness.
 The client validates retry hints. Extension `background/reminder-recovery.ts` bounds
 transient recovery and the lifetime of a fallback alarm. Submission remains in `reminder.ts`. Workers use the direct transactional path. The private maintenance CLI in `scripts/maintain.ts` is the only operational deletion
 path. It requires the migration role to apply an explicit bounded batch. See the

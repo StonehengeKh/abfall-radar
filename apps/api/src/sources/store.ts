@@ -143,6 +143,7 @@ export type HeadReader = (pool: Pool, key: Scope) => Promise<Head | undefined>;
 interface Lookup {
   key: Scope;
   previous: Head | undefined;
+  checkOnly?: boolean;
 }
 
 export const readHead: HeadReader = async (pool, key) => {
@@ -153,6 +154,8 @@ export const readHead: HeadReader = async (pool, key) => {
 
 // Decode each result independently so malformed stored evidence in one area
 // cannot poison the entire batch. WITH ORDINALITY keeps the lookup order.
+// A null decoder means the caller requested a conditional check and must
+// schedule a payload read. A missing scope has a decoder returning undefined.
 export const readHeads = async (pool: Pool, lookups: readonly Lookup[]) => {
   // A bridge reader can run before migration 002. Only an exact 001
   // history may take that route. Missing relations on 002 fail closed.
@@ -161,7 +164,9 @@ export const readHeads = async (pool: Pool, lookups: readonly Lookup[]) => {
       `
  SELECT (${historyQuery}) AS history,
    (SELECT CASE WHEN o.generation=q.gen AND p.fingerprint=q.hash AND o.completed_at=q.completed
-    THEN to_jsonb('unchanged'::text) ELSE jsonb_build_object(
+    THEN to_jsonb('unchanged'::text)
+    WHEN q.check_only AND p.fingerprint IS DISTINCT FROM q.hash THEN to_jsonb('changed'::text)
+    ELSE jsonb_build_object(
       'declaration',${
         legacy
           ? 'NULL::jsonb'
@@ -172,11 +177,12 @@ export const readHeads = async (pool: Pool, lookups: readonly Lookup[]) => {
       'generation',o.generation,'version',o.version,'resources',o.resources,
       'completedAt',to_char(o.completed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
       'acceptedAt',to_char(p.accepted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-      'fingerprint',p.fingerprint,'state',p.state) END
+      'fingerprint',p.fingerprint,
+      'state',CASE WHEN p.fingerprint=q.hash THEN NULL ELSE p.state END) END
     FROM ar_source.observation o LEFT JOIN ar_source.publication p USING(provider,scope,version)
     WHERE o.provider=q.provider AND o.scope=q.scope ORDER BY generation DESC LIMIT 1) AS head
-    FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[], $5::timestamptz[])
-      WITH ORDINALITY AS q(provider,scope,gen,hash,completed,position)
+    FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[], $5::timestamptz[], $6::boolean[])
+      WITH ORDINALITY AS q(provider,scope,gen,hash,completed,check_only,position)
     ORDER BY q.position`,
       [
         lookups.map(({ key }) => key.provider),
@@ -184,6 +190,7 @@ export const readHeads = async (pool: Pool, lookups: readonly Lookup[]) => {
         lookups.map(({ previous }) => (legacy ? null : previous?.generation)),
         lookups.map(({ previous }) => previous?.fingerprint),
         lookups.map(({ previous }) => previous?.completedAt),
+        lookups.map(({ checkOnly }) => checkOnly ?? false),
       ],
     );
   let legacy = false;
@@ -195,7 +202,9 @@ export const readHeads = async (pool: Pool, lookups: readonly Lookup[]) => {
   const row = rows[0];
   if (!row || rows.length !== lookups.length) throw Error('No schema.');
   verifyHistory(row.history, legacy, true);
-  return rows.map((result, index) => () => decodeHead(result.head, lookups[index]?.previous));
+  return rows.map((result, index) =>
+    result.head === 'changed' ? null : () => decodeHead(result.head, lookups[index]?.previous),
+  );
 };
 
 const decodeHead = (value: unknown, previous?: Head): Head | undefined => {
@@ -204,6 +213,10 @@ const decodeHead = (value: unknown, previous?: Head): Head | undefined => {
   // activation or a failed check) inserts a new generation in the same commit.
   if (previous && value === 'unchanged') return previous;
   const head = rowSchema.parse(value);
+  // A new check or activation can change every observation field while
+  // retaining the immutable publication. Verify the assembled head as usual.
+  if (head.state === null && head.fingerprint && head.fingerprint === previous?.fingerprint)
+    head.state = previous.state;
   if (
     (head.declaration &&
       (head.declaration.generation > head.generation ||

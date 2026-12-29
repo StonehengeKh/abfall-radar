@@ -3,7 +3,9 @@
 - Status: **In progress.** Phase 2 (household rule editions) was approved and committed as
   `e3c2cfd`. Phase 3 revision 8 was independently approved and committed locally as `6012556`.
   Phase 4 revision 1 was independently approved and committed locally as `2c67e4b`.
-  Phase 5 was independently approved and committed locally as `a129f3a`. Phase 6 is under local review. The branch remains
+  Phase 5 was independently approved and committed locally as `a129f3a`.
+  Phase 6 revision 2 was independently approved for local commit `9a7dd21`.
+  Codex implements the F3 follow-up for independent Claude Code review. The branch remains
   unmerged and undeployed. The extension has not been published.
 - Owner handoff (2026-12-24) — Codex implements Phase 3 revisions 7–8 and Phases 4–6.
   Claude Code reviews independently. Phase 4 revision 1 addresses the initial change request.
@@ -328,7 +330,7 @@ uses the actual daily dependencies and retains source revision vetoes. See
   assertions, status exit 2 and preflight history checks. O5 requires the release procedure
   for material changes.
 
-### Phase 6 — implemented locally, pending independent review
+### Phase 6 — F3 follow-up pending independent review
 
 - Twelve UTC opportunities per day protect the six-hour household limit. The due-only runner
   separates household, calendar, admission and civil-day checks. Configuration remains off.
@@ -353,6 +355,10 @@ uses the actual daily dependencies and retains source revision vetoes. See
   actual edit action on the web. Keep press decisions stable across index navigation.
   Advisory-only counters can age out independently of review evidence. Rehearse the
   [pilot prerequisites](../deployment/source-refresh.md#pilot-requirements) before activation.
+- F3 follows the approved Revision 2 commit. Slice cold reads, confirm resident
+  publication fingerprints after idle periods and bound the whole operation.
+  Rehearse the [capacity check](../deployment/source-storage.md#pre-exposure-capacity-check)
+  on authorized isolated infrastructure before exposure.
 - Before any activation, obtain independent review, observe hosted CI including PostgreSQL
   (O4), resolve municipal decisions and rehearse the [release sequence](../deployment/render-runbook.md#durable-release-sequence).
   No deployment, hosted configuration change, extension publication or scheduling activation here.
@@ -381,7 +387,8 @@ uses the actual daily dependencies and retains source revision vetoes. See
 - [x] Independent Phase 4 closure review.
 - [x] Local scheduled refresh implementation and verification — Phase 5.
 - [x] Independent Phase 5 closure review.
-- [ ] Independent Phase 6 closure review.
+- [x] Independent Phase 6 Revision 2 closure review for the local commit.
+- [ ] Independent F3 follow-up review.
 - [ ] Authorized hosted verification and cutover.
 
 ### Added by the independent review of Phase 2 (2026-12-18)

@@ -1586,7 +1586,7 @@ a usable projection without downloading anything. A degraded source alone should
 cause a hosting restart. Preserve the v1 contract and explicit local mode.
 
 A cached response could outlive a cancellation or a household verification. Instead
-batch pending provider/scope pairs in one SQL snapshot. Freeze the group before
+read each provider/scope pair in one SQL snapshot. Freeze each slice before
 dispatch. Reuse an immutable decoded ledger only when PostgreSQL confirms the schema,
 generation, publication fingerprint and completion time in that statement. A caller
 arriving after dispatch waits for a new snapshot. One statement at a time prevents
@@ -1596,6 +1596,24 @@ A declaration activation, failure or verification always advances generation.
 Recompute the requested range and age for each caller. Never fall back to a hint
 on failure. Bound memory, admission and probe traffic per API process independently
 of forwarded addresses. Keep liveness free of database work.
+
+**F3 follow-up.** A single cold statement transferring all area ledgers can time
+out before any row is usable. Bound each schedule statement to six full publications,
+roughly 0.6 MB for the measured two-edition workload. This leaves transfer margin
+at 0.8 MB/s under the existing limits. Independent scopes can use different
+snapshots. Keep an area and all its editions together. Never merge fields from
+different publications. Check additional resident keys conditionally. If a
+fingerprint changed, keep the caller's place and read a complete head under a
+new snapshot. An unchanged fingerprint can reuse the validated immutable state
+with new observation metadata, subject to the same fingerprint and schema checks.
+
+Keep hints until capacity eviction or process exit. Source policy determines
+evidence age independently of the identity of an immutable publication.
+No responses are cached. This avoids synchronized refetches after idle periods.
+We accept more dispatches for a cold burst to bound correlated failure. Larger
+timeouts, extra connections and timeout-driven replay would keep the large transfer.
+Persisting a second compressed projection would add migration and integrity costs
+without bounding fan-out. Reassess the six-scope limit with measured ledger growth.
 
 Charge the database dispatch, rather than charging each synchronized user for a
 conditional check. A larger per-request burst would still lose legitimate reminders,

@@ -307,22 +307,43 @@ ORDER BY relname;
 ## Schedule read limits
 
 `SOURCE_READS_PER_SECOND` (1–100, default 8) caps schedule SQL dispatches per API
-process. Each dispatch checks up to 48 distinct provider and scope pairs in one
-snapshot, regardless of requested ranges. At most one group runs and one waits.
-The next group holds at most 512 callers for up to 1.5 seconds from its first
-arrival. At the default rate successive statements start at least 125 ms apart.
-An isolated request after an idle period can start immediately. Readiness has
-separate admission at one probe per second with a burst of twelve. Both share the
-four-connection pool. Use `/health` for liveness.
+process. At the default rate successive statements start at least 125 ms apart.
+An idle reader can start immediately. One statement runs at a time for schedule
+traffic. Readiness has separate admission at one probe per second with a burst of
+twelve. Both share the four-connection pool. Use `/health` for liveness.
 
-Each queue can retain 48 hints of at most 512 KiB serialized UTF-8 per head for
-conditional reuse within 60 seconds. Larger heads are served without retention.
-Decoded objects can take more heap. Every group verifies schema and rereads the
-head or confirms its generation, completion time and publication fingerprint in
-PostgreSQL. A changed head arrives in the same statement. Always project the
-requested range and verification age again. On a database failure no hint can
-authorize a response. Keep append-only permissions. Restart readers after an
-administrative restore.
+The waiting and active queues each hold up to 512 callers across 48 provider and
+scope pairs. The waiting group has 1.5 seconds from its first arrival for admission.
+Between statements the reader admits callers in order, coalescing requests for
+the same scope. A caller arriving during SQL must wait for another snapshot.
+An active scope has at most six seconds from its first request, including admission
+and every slice. Callers joining a pending scope share its remaining time. Database
+statement and driver query limits remain 3.5 and 4.5 seconds.
+
+Each statement allows at most six publication payloads. Extra resident keys can
+be checked alongside them. A changed fingerprint outside the six gets a fresh
+read in its original queue position. No data from that check enters the response.
+A SQL error fails the callers in that statement. Other admitted slices can proceed
+and already validated scopes remain resident. A malformed row fails separately.
+There is no automatic SQL retry on timeout. A client may still exhaust its single
+recovery attempt under sustained pressure.
+
+The schedule reader and the readiness probe each retain up to 48 hints of at most
+512 KiB serialized UTF-8 each. Evict the least recently used hint first. Serve
+larger heads without retention. This gives a 24 MiB serialized ceiling per cache,
+excluding decoded objects, active reads and HTTP responses. Memory and
+database budgets multiply with replicas. Residency has no time limit. Every read
+requires PostgreSQL to confirm the schema and head. Matching generation, completion
+time and fingerprint allow reuse. A new observation with the same fingerprint
+refreshes only the metadata on the wire and the reader verifies the assembled head.
+Compute ranges and evidence age for every response. Database failure cannot authorize
+cached data. Keep append-only permissions. Restart readers after an administrative restore.
+
+The six-scope limit allows variable byte counts. Larger ledgers and more editions can make even
+one scope slow. Monitor the largest slice, total burst traffic, query time, peak RSS,
+queue failures and active connections. Subdivision can add latency to healthy cold
+bursts. A cold process still reads all requested publications once. Increasing the
+dispatch rate will not repair an inadequate link.
 
 Inspect the problem code alongside HTTP status and request ID.
 
@@ -342,6 +363,33 @@ Replicas multiply the budgets. Forwarded IPs carry no authority. Add edge contro
 and usage alerts before broad exposure. This protects PostgreSQL work, while
 catalogue traffic, response generation and sustained abusive demand can still
 consume compute or a hosted quota.
+
+### Pre-exposure capacity check
+
+Only after separate authorization, use an isolated staging API and PostgreSQL in
+the intended regions, tiers and TLS configuration. Keep scheduling off, use controlled
+accepted inputs of representative size and the restricted reader, and block municipal
+egress. Establish cost, traffic and stop limits with the operator first.
+
+1. Check liveness, readiness, migrations and resource headroom. Collect a correct
+   reference response per area. Check the household date against the fixture clock.
+   Measure query counts, duration and aggregate database egress across all sockets.
+2. On a fresh API process start one request per area together. Then restart it for
+   200 clients distributed across the areas starting inside one second. Each client
+   requests providers, areas, the 90-day partial calendar and household rules.
+   Keep the shipping deadlines and at most one reminder retry respecting `Retry-After`.
+   Use an isolated test sink for notifications.
+3. Compare every response with the references. Record HTTP and whole-client tail
+   latency, retries and completed reminders. Repeat warm and after more than a minute
+   idle. Cancel one fixture event and check the next read across instances. Verify
+   no duplicate and no old date, and that unchanged calendars are not transferred again.
+4. Require the complete cold and warm runs with no wrong, rejected, missing or timed-out
+   clients and one schedule statement in flight per process. Investigate any slice near
+   one second or rising pressure before exposure. Stop on saturation, unexpected egress
+   or authority discrepancies. Keep traffic off, restore the previous release if needed
+   and improve placement or capacity before retesting. Local results do not qualify a host.
+
+### Storage reference
 
 For scale, 31 days of local two-edition December replay allocated about 16 MB of
 tables and indexes for the five source tables. Operational run pairs alone occupied

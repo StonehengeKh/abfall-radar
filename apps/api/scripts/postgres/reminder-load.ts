@@ -10,6 +10,7 @@ import { migrate } from '../migrate';
 import { startApi } from './api';
 import { type Cluster, withCluster } from './cluster';
 import { calendar, event, route } from './fixtures';
+import { verifyReadTraffic } from './read-traffic';
 
 const at = '2027-01-01T16:59:58Z';
 const providerId = registration.provider;
@@ -159,5 +160,6 @@ await withCluster(async (db) => {
   } finally {
     await api.close();
   }
+  await verifyReadTraffic(db);
 });
 console.log('PASS cold, warm and distributed reminder requests with production deadlines');
