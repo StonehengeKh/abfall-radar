@@ -55,7 +55,7 @@ const probe = async (db: Cluster, release: string) => {
       assert.deepEqual(after, before);
     } else {
       assert.equal(writer.code, 0, writer.err);
-      assert.equal(after?.declaration?.revision, release === 'control' ? 1 : 2);
+      assert.equal(after?.declaration?.revision, rules ? 3 : release === 'control' ? 1 : 2);
       const activation = await db.reader.query(
         'SELECT reason,generation FROM ar_source.declaration WHERE scope=$1 ORDER BY generation DESC LIMIT 1',
         [rules ? householdKey.scope : key.scope],
@@ -68,7 +68,7 @@ const probe = async (db: Cluster, release: string) => {
     assert(
       editions.every(
         (e) =>
-          e.announcementsReviewedThrough === (release === 'review' ? '2026-12-23' : '2026-09-23'),
+          e.announcementsReviewedThrough === (release === 'review' ? '2026-12-23' : '2026-12-19'),
       ),
     );
     assert.equal(editions.length, release === 'addhh' ? 3 : 2);
@@ -101,6 +101,49 @@ const probe = async (db: Cluster, release: string) => {
     await api.close();
   }
 };
+
+// Pin the real outgoing definition. An older reader must project the new
+// committed review date, but its publisher cannot undo the decision.
+await withCluster(async (db) => {
+  await migrate(db.migration);
+  const release = 'before-owner-review';
+  const head = () => readHead(db.reader, householdKey);
+  assert.equal((await refresh(db, release, 'household')).code, 0);
+  const before = await head();
+  assert.equal(before?.declaration?.revision, 1);
+  assert.equal(
+    before.declaration.fingerprint,
+    'f5eccb92ee264f8f4f35320bb7ff15b6dee3de27f57c7d124d91dc253cebaec5',
+  );
+  const current = await startApi(at, { readUrl: db.readUrl });
+  try {
+    const previous = await household(current.address);
+    assert.equal(previous.length, 2);
+    assert(previous.every((e) => e.announcementsReviewedThrough === '2026-09-23'));
+    assert.equal((await refresh(db, 'control', 'household')).code, 0);
+    const approved = await head();
+    assert.equal(approved?.declaration?.revision, 2);
+    assert.equal(approved.version, 2);
+    const expected = previous.map((e) => ({ ...e, announcementsReviewedThrough: '2026-12-19' }));
+    assert.deepEqual(await household(current.address), expected);
+    const rollback = await startApi(at, { readUrl: db.readUrl, release });
+    try {
+      assert.deepEqual(await household(rollback.address), expected);
+      assert.equal((await refresh(db, release, 'household')).err, 'older-release');
+      assert.deepEqual(await head(), approved);
+      assert.equal((await refresh(db, 'control', 'household')).code, 0);
+      assert.equal((await head())?.version, 2);
+      assert.deepEqual(await household(rollback.address), expected);
+    } finally {
+      await rollback.close();
+    }
+  } finally {
+    await current.close();
+  }
+  console.log(
+    'PASS owner decision activation 1 to 2, compatible reader rollback, old writer rejection and redeployment',
+  );
+});
 
 for (const release of ['control', 'review', 'duplicate', 'addhh', 'retire', 'attr', 'add'])
   await withCluster(async (db) => {

@@ -95,7 +95,7 @@ survive. A missing completion cannot prove that nothing was published.
    holiday tables, guides and [press](https://servicebetrieb.koblenz.de/presse/) independently.
    The guide index and transition text identify changes. They cannot verify new rules or
    determine collections. Check changed evidence manually. Never promote a downloaded digest
-   or advance `announcementsReviewedThrough` automatically. It remains 2026-09-23. Repeated
+   or advance `announcementsReviewedThrough` automatically. Repeated
    pending content retains a stable candidate signature. New checks remain in history.
 4. Retry after resolving the specific issue. Examine the affected resource and its prior
    accepted check, change reasons, current periods and gaps. Invalid evidence or an outage
@@ -169,19 +169,35 @@ job succeeded. Check the command's JSON if the package manager wraps a nonzero e
    hotline footer. Article moves keep the same slug. A changed slug, date, linked
    destination, exception or ambiguous footer needs review. Recompare old hashes
    before recording any decision. The digest cannot verify bytes at linked URLs.
-3. For an article confirmed informational or already reflected, include the slug (final path
-   segment), full SHA-256 and decision reference in `reviewedNotices` in
-   `packages/data-providers/src/node/koblenz/press.ts` through reviewed code. Never
+3. Record each explicit owner decision in the [decision register](../tasks/AR-010-automated-source-refresh.md#owner-decisions-on-municipal-announcements).
+   Include the slug (final path segment), Berlin publication day, full SHA-256 and decision
+   reference in `reviewedNotices` in `packages/data-providers/src/node/koblenz/press-history.ts`.
+   Verify the aggregate pin in `press.test.ts` against the independent decision record. Never
    mark unresolved contradictions as informational. For material changes withhold dependent
    use, escalate to the operator and resolve the binding or rule with reviewed evidence first.
    Follow the storage release procedure for changed definitions and pins. Confirm the
    checked result through the API. Only separately reviewed evidence for the entire period
-   may advance the human cutoff. It remains 2026-09-23.
+   may advance the human cutoff. The owner authorized 2026-12-19 for both editions.
 4. An edited notice reopens at a different digest. Disappearance retains the prior unresolved
    item. Compare history by provider, resource `press` and generation. A vanished article
    requires separate confirmation from the operator. Prior short digests from Phase 5 cannot
    authorize a new decision. Resolve uncertain cases before activation. Announcement discovery
    does not interpret articles or modify collections. A green run is no editorial approval.
+
+Do not grow `legacyListings`. These 76 day/slug pairs preserve the earlier period
+boundary through 2026-09-23. They have no individual body hashes. Previously unseen
+historical items enter review even on first installation. The twelve individually
+reviewed articles are fetched again on every due press check, including in the archive.
+Investigate conflicting card dates. A missing date on an otherwise matching article
+uses the recorded publication day.
+
+For the authorized release on schema 003, stop older writers and use the new release
+for `pnpm sources:status --due` and `pnpm sources:check --due` with the reader.
+After separate operational authorization use `pnpm sources:refresh --due` with the
+restricted writer. Use the switch and roles above. Verify the committed review date
+on both household editions, household declaration 2 and the next completed press
+observation. Old issues may still show until the press check is due. Investigate
+any remaining item individually. Never delete discovery history to clear a warning.
 
 ## Replay and interruption
 

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { koblenzDiscovery } from './discovery';
+import { matchesReview } from './press';
+import { legacyListings, reviewedNotices } from './press-history';
+import { digest } from './publication';
 
 const press = koblenzDiscovery.find((w) => w.id === 'press');
 if (!press) throw Error();
@@ -10,6 +13,97 @@ const one = '2028-07-12-news',
   three = '2028-07-13-update';
 const continuation = '/presse/?page=2';
 describe('press evidence', () => {
+  it('pins all twelve owner decisions including the three distinct publication and URL days', async () => {
+    // Computed from the authenticated owner table, independently of discovery.
+    const records = reviewedNotices.map((r) => [r.publishedOn, r.slug, r.sha256, r.decision]);
+    expect(digest(JSON.stringify(records))).toBe(
+      '9b56baac4f89d57809ad0055b83c1df4d4687b76f241d92e7ed7d18cc8d67a9f',
+    );
+    expect(new Set(reviewedNotices.map((r) => r.slug)).size).toBe(12);
+    for (const { slug, publishedOn, sha256 } of reviewedNotices) {
+      expect(matchesReview(slug, publishedOn, sha256)).toBe(true);
+      expect(matchesReview(slug, publishedOn, sha256.slice(0, 12))).toBe(false);
+      expect(matchesReview(slug, '2026-12-20', sha256)).toBe(false);
+      expect(matchesReview(`${slug}-new`, publishedOn, sha256)).toBe(false);
+    }
+    const previous = reviewedNotices.map(
+      (r) => `human review required /presse/${r.slug}/ [${r.publishedOn}] (${r.sha256})`,
+    );
+    expect(digest(JSON.stringify([...legacyListings]))).toBe(
+      'b77d451b5b03f079179232aff06ab79b575ec5c95add734fd08bc27a90c49c96',
+    );
+    const history = [...legacyListings].map((row) => `${row.replace(':', ':/presse/')}/`);
+    const cleared = await press.inspect(
+      history,
+      async () => {
+        throw Error('unexpected read');
+      },
+      previous,
+    );
+    expect(cleared.incomplete).toBe(false);
+    expect(cleared.issues).toEqual([]);
+    const altered = await press.inspect(
+      press.parse(page(reviewedNotices.map((r) => r.slug))),
+      async () => '<main>Collection cancelled</main>',
+      previous,
+    );
+    expect(altered.evidence).toHaveLength(12);
+    expect(altered.issues).toHaveLength(12);
+    for (const r of reviewedNotices) {
+      expect(altered.issues).toContainEqual(
+        expect.stringContaining(`/${r.slug}/ [${r.publishedOn}]`),
+      );
+      expect(altered.issues.join()).not.toContain(r.sha256);
+    }
+    const vanished = await press.inspect(
+      history,
+      async () => '<main>Unused</main>',
+      altered.issues,
+    );
+    expect(vanished.issues).toEqual(altered.issues.map((s) => `no longer listed: ${s}`));
+  });
+
+  it('does not silently clear a new historical identity on a cold start or in the archive', async () => {
+    const insertions = [
+      '2026-12-19-added',
+      '2026-10-04-backdated',
+      '2025-08-03-previously-unknown',
+    ];
+    const first = press.parse(page(insertions.slice(0, 2), '/presse/pressearchiv/'));
+    const inspect = (prior: string[], previous: string[]) =>
+      press.inspect(
+        first,
+        async (url) =>
+          url.endsWith('/pressearchiv/')
+            ? page(['pressearchiv/pressemeldungen-2025/2025-08-03-previously-unknown'])
+            : '<main>Collection moved</main>',
+        prior,
+        previous,
+      );
+    const found = await inspect([], []);
+    expect(found.incomplete).toBe(false);
+    expect(found.issues).toHaveLength(3);
+    for (const slug of insertions) expect(found.issues.join()).toContain(slug);
+    expect(await inspect(found.issues, first)).toEqual(found);
+  });
+
+  it('does not use legacy membership to clear pending evidence or a changed listing day', async () => {
+    const slug = '2026-08-28-dessauer-strasse';
+    const prior = [`human review required /presse/${slug}/ [2026-08-28] (unverified)`];
+    const read = async () => '<main>Changed</main>';
+    expect((await press.inspect(press.parse(page([slug])), read, prior)).issues).toHaveLength(1);
+    const shifted = await press.inspect([`2026-08-29:/presse/${slug}/`], read);
+    expect(shifted.issues[0]).toContain(`/${slug}/ [2026-08-29]`);
+  });
+
+  it('rejects conflicting dates even if one card matches an approved publication', async () => {
+    const path = '/presse/2026-10-08-internationaler-tag-der-reparatur/';
+    const cards = ['2026-10-07', '2026-10-08'].map((day) => `${day}:${path}`);
+    await expect(press.inspect(cards, async () => '<main>news</main>')).rejects.toThrow(
+      'conflicting press publication dates',
+    );
+  });
+
   it('walks linked pages once, retains unresolved decisions and fingerprints changed content', async () => {
     const calls: string[] = [];
     const inspect = (slugs: string[], body: string, prior: string[] = []) =>
@@ -102,7 +196,7 @@ it('traverses the deferred archive, resumes after a failure and notices lost nav
   const read = async (url: string) => {
     calls.push(new URL(url).pathname);
     return url.endsWith(archive)
-      ? page(['2026-09-23-cutoff', 'pressearchiv/2026-09-24-archived'], continuation)
+      ? page(['2026-08-28-dessauer-strasse', 'pressearchiv/2026-09-24-archived'], continuation)
       : url.endsWith(continuation)
         ? page([two, one])
         : '<main>news</main>';

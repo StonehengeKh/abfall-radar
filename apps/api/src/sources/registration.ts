@@ -31,7 +31,7 @@ export const registration = {
   // Schema 001 stored full manifests but no normalization mapping.
   legacyMapping: 'f16a6befb416fddb937934da357de739823fb465f01089935f43c8215dca6a36',
   household: {
-    revision: 1,
+    revision: 2,
     page: KOBLENZ_SCHEDULE_PAGE_URL,
     verify: getKoblenzHouseholdRules,
     definition: {

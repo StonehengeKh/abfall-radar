@@ -113,6 +113,7 @@ describe('the published editions', () => {
 
   it('does not advance the human review date for a newly transcribed edition', () => {
     // Nothing automatic may move this, and a newer transcription is not a newer reading of notices.
+    expect(KOBLENZ_ANNOUNCEMENTS_REVIEWED_THROUGH).toBe('2026-12-19');
     for (const edition of KOBLENZ_HOUSEHOLD_EDITIONS) {
       expect(edition.announcementsReviewedThrough).toBe(KOBLENZ_ANNOUNCEMENTS_REVIEWED_THROUGH);
     }

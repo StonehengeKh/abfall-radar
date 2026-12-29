@@ -293,11 +293,10 @@ const sourceFor = (tableUrl: string): HouseholdRuleSource => ({
  * parser guessing at them would be a machine inventing collection dates. Retrieving the page proves
  * only that bytes arrived.
  *
- * It is deliberately shared by both editions and deliberately **not** advanced for the 2027 edition
- * transcribed in AR-010: no person has reviewed the operator's announcements past this date, and a
- * newer edition does not change that. Moving it is an owner action.
+ * The owner reviewed both editions through the last publication of 19 December.
+ * The corresponding decisions are pinned separately in press-history.ts.
  */
-export const KOBLENZ_ANNOUNCEMENTS_REVIEWED_THROUGH = '2026-09-23';
+export const KOBLENZ_ANNOUNCEMENTS_REVIEWED_THROUGH = '2026-12-19';
 
 export const KOBLENZ_EDITION_SOURCES: readonly KoblenzEditionSource[] = [
   {

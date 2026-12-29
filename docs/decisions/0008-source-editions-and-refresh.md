@@ -1556,6 +1556,21 @@ Editorial attention after a successful check is distinct from a failed crawl or 
 rule mismatch. A person must reconcile material changes before approving a notice.
 No date or transcription advances automatically.
 
+The owner approved twelve notices through 2026-12-19 for both Koblenz editions
+([decision register](../tasks/AR-010-automated-source-refresh.md#owner-decisions-on-municipal-announcements)).
+Household declaration 2 changes the human review date. This alone gives no new
+verification time or authority to change a collection. Recheck each article by
+stable slug, Berlin publication day and full digest of visible content and links.
+Moving into the archive preserves identity. An explicit conflicting day blocks a
+match. When the listing omits the day, retain the recorded day for a known slug.
+
+Filtering only by date would hide backdated insertions, including on an empty
+database. Bound the old period exclusion to its 76 known day/slug pairs through
+2026-09-23. These have no individual content approvals. They cannot resolve a
+pending issue. Unknown identities require review regardless of date. Without
+individual digests the old exclusion cannot detect a body-only change to one of
+those 76 articles.
+
 ### Phase 6 revision 1 household eligibility
 
 Extend ADR 0007's local weekday premise. The operator's

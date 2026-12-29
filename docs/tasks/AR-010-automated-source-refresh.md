@@ -5,7 +5,8 @@
   Phase 4 revision 1 was independently approved and committed locally as `2c67e4b`.
   Phase 5 was independently approved and committed locally as `a129f3a`.
   Phase 6 revision 2 was independently approved for local commit `9a7dd21`.
-  Codex implements the F3 follow-up for independent Claude Code review. The branch remains
+  The independently approved F3 follow-up is committed locally as `818f413`.
+  Codex records the owner decisions for independent Claude Code review. The branch remains
   unmerged and undeployed. The extension has not been published.
 - Owner handoff (2026-12-24) — Codex implements Phase 3 revisions 7–8 and Phases 4–6.
   Claude Code reviews independently. Phase 4 revision 1 addresses the initial change request.
@@ -52,28 +53,46 @@ transition notice placing ISO 2026-W53 in the old rhythm, the 2026 edition's cov
 short of ISO 2027-W52, which straddles into 2028 and which the operator's own habit says the 2028 table
 will describe. Neither boundary is a municipal statement.
 
-## Announcements reviewed since 2026-09-23
+## Owner decisions on municipal announcements
 
-Reviewed as **information for the owner**, not as a review performed on the owner's behalf.
-`announcementsReviewedThrough` stays at `2026-09-23` in both editions.
+On 2026-12-29 the owner authorized these twelve exact publications and advanced
+`announcementsReviewedThrough` from 2026-09-23 to **2026-12-19** for both household
+editions. Each row completes the decision reference `AR-010/2026-12-29/NN` in
+[`press-history.ts`](../../packages/data-providers/src/node/koblenz/press-history.ts).
+Evidence record `AbfallRadar-AR-010-announcement-owner-decisions-2026-12-29.md`
+has SHA-256 `2d5c222ad679ed6ac91a459bf25ff66f4d11dc701347975b14462e10425efb7b`.
+Dates are Berlin publication days. The URL dates differ for 09, 10 and 12.
 
-| Date | Item | Household bins affected |
-| --- | --- | --- |
-| 17.11.2026 | Grünschnitt-Kompostieranlage am 26. November 2026 geschlossen | No — facility hours |
-| 11.11.2026 | Horchheim: mobile Sammlung Elektro-Kleinteile/Schadstoffe am 21.11.2026 in den Mendelssohn-Park verlegt | No — relocates an official ICS event |
-| 06.11.2026 | 24 leuchtende „Türchen" am Rathausdach | No |
-| 29.10.2026 | Was Asphalt mit Schusswesten gemeinsam hat | No |
-| 26.10.2026 | Wertstoffhof schließt früher am 27./28. Oktober | No — facility hours |
-| 22.10.2026 | Den Garten fit machen für den Winter (Grünschnittabfuhren ab November 2026) | No — Grünschnitt is in the official ICS |
-| 21.10.2026 | Schadstoffsammelstelle schließt am 29. Oktober früher | No — facility hours |
-| 08.10.2026 | Internationaler Tag der Reparatur am 17. Oktober 2026 | No |
+| NN | Published | Official notice | Owner decision |
+| --- | --- | --- | --- |
+| 01 | 2026-10-08 | [Internationaler Tag der Reparatur am 17. Oktober 2026](https://servicebetrieb.koblenz.de/presse/2026-10-08-internationaler-tag-der-reparatur/) | Informational. No collection changes. |
+| 02 | 2026-10-21 | [Schadstoffsammelstelle schließt am 29. Oktober früher](https://servicebetrieb.koblenz.de/presse/2026-10-21-schadstoffsammelstelle-schliesst-frueher-am-29-oktober/) | Facility hours only. No collection changes. |
+| 03 | 2026-10-22 | [Den Garten fit machen für den Winter](https://servicebetrieb.koblenz.de/presse/2026-10-22-den-garten-fit-macchen-fuer-den-winter/) | Garden-waste dates agree with the official calendars. |
+| 04 | 2026-10-26 | [Wertstoffhof schließt früher am 27. und 28. Oktober](https://servicebetrieb.koblenz.de/presse/2026-10-26-wertstoffhof-schliesst-frueher-am-27-und-28-oktober/) | Facility hours only. No collection changes. |
+| 05 | 2026-10-29 | [Was Asphalt mit Schusswesten gemeinsam hat](https://servicebetrieb.koblenz.de/presse/2026-10-29-faserverstaerkter-asphalt-fuer-laengere-lebensdauer/) | Informational. No collection changes. |
+| 06 | 2026-11-06 | [24 leuchtende „Türchen“ am Rathausdach](https://servicebetrieb.koblenz.de/presse/2026-11-06-24-leuchtende-tuerchen-am-rathausdach/) | Informational. No collection changes. |
+| 07 | 2026-11-11 | [Horchheim: Hinweis zu mobiler Sammlung von Elektro-Kleinteilen und Schadstoffen am 21.11.2026](https://servicebetrieb.koblenz.de/presse/2026-11-11-horchheim-anderer-standort-der-mobilen-sammlung-von-elektrokleinteilen-und-schadstoffen/) | Acknowledge the historical location discrepancy below. Leave past and future schedules intact. |
+| 08 | 2026-11-17 | [Grünschnitt-Kompostieranlage am 26. November 2026 geschlossen](https://servicebetrieb.koblenz.de/presse/2026-11-17-gruenschnitt-kompostieranlage-am-26-november-geschlossen/) | Facility hours only. No collection changes. |
+| 09 | 2026-12-01 | [Schließtage des Kommunalen Servicebetriebes Koblenz vom 24.12.2026 bis 02.01.2027](https://servicebetrieb.koblenz.de/presse/2026-12-02-schliesstage-verwaltung-und-aussenanlagen-weihnachten-bis-02-1-2028/) | Facility hours only. No collection changes. |
+| 10 | 2026-12-10 | [Verteilung der Broschüre "Entsorgung mit Service: Infos & Termine 2027" gestartet](https://servicebetrieb.koblenz.de/presse/2026-12-11-verteilung-des-abfallratgebers-2027-gestartet/) | Guide distribution agrees with the existing calendar and rules. |
+| 11 | 2026-12-15 | [Weihnachtsfeiertage verursachen Vor-verlegung der Biotonnen-Leerung](https://servicebetrieb.koblenz.de/presse/2026-12-15-vorverlegung-mo-fr-reviere-der-leerung-der-biotonnen-wegen-weihnachten/) | Accept all five Christmas movements. Keep the two-bin eligibility guard (F1). |
+| 12 | 2026-12-19 | [Spätere Leerung der Restabfallgefäße in den Freitags-Revieren wegen Neujahr](https://servicebetrieb.koblenz.de/presse/2026-12-18-nachverlegung-der-leerung-der-restabfallgefaesse-in-den-freitag-revieren-wegen-neujahr/) | Accept the existing Friday residual-waste move from 1 to 2 January 2027. Monday is unaffected. |
 
-The 24 December recheck also found four December notices. The 15 December Christmas
-notice matches the table's date shifts. At locations where the operator could not provide
-brown bins, residual bins can be affected instead. Weekday alone cannot determine this.
-The Friday-route notice dated 19 December (URL dated 18 December) agrees with the 1 to 2 January shift. The other two
-cover closures and guide distribution. All twelve still need a human decision.
-See [notice review](../deployment/source-refresh.md#notice-review).
+**07 — Horchheim.** On 21 November 2026, 08:00–10:00, the mobile hazardous-waste and
+small-electronics stop moved from the sports ground on Emser Straße to Mendelssohn-Park.
+The calendar retained the original location. This one-day exception has expired.
+**Backlog only:** evaluate temporary collection-location overrides separately.
+
+**11 — Christmas.** For the confirmed two-bin profile, 21–25 December bio collections
+moved to 19, 21, 22, 23 and 24 December respectively. Where a brown bin could not be
+installed, the notice mentions residual waste. It provides no complete alternative
+schedule. Keep calculated dates and reminders off for unsupported or unconfirmed
+profiles. Official events remain independent.
+
+Only household declaration revision 2 carries the new review metadata. Dates, parity,
+transcriptions, eligibility and calendar declarations are unchanged. Follow the
+[notice review procedure](../deployment/source-refresh.md#notice-review) for new or
+changed evidence, including backdated announcements.
 
 ## Scope
 
@@ -319,8 +338,7 @@ uses the actual daily dependencies and retains source revision vetoes. See
 - The provider reads the actual paged listings, rule and guide indexes, transition notice
   and press. Known declarations use the existing publishers. New locations, formats and
   human evidence require review. The 2026-12-23 check found December articles including
-  Christmas and New Year changes. They remain review candidates. The reviewed date is
-  still 2026-09-23.
+  Christmas and New Year changes. The owner resolved those candidates on 2026-12-29.
 - Migration 003 adds discovery and trigger history. See [ADR 0008](../decisions/0008-source-editions-and-refresh.md#phase-5-scheduled-refresh)
   and the [operational runbook](../deployment/source-refresh.md). No credentials, persistent
   service or hosted run were configured. The Render pilot stays local.
@@ -330,7 +348,7 @@ uses the actual daily dependencies and retains source revision vetoes. See
   assertions, status exit 2 and preflight history checks. O5 requires the release procedure
   for material changes.
 
-### Phase 6 — F3 follow-up pending independent review
+### Phase 6 — owner decisions pending independent implementation review
 
 - Twelve UTC opportunities per day protect the six-hour household limit. The due-only runner
   separates household, calendar, admission and civil-day checks. Configuration remains off.
@@ -345,7 +363,7 @@ uses the actual daily dependencies and retains source revision vetoes. See
   a confirmed weekday for the selection. Existing weekdays survive the upgrade unconfirmed
   for bin availability. The worker enforces this even before the first popup visit.
 - The municipal navigation tile opens only the exact archive. Check the listing date and
-  slug against the unchanged human cutoff. Equivalent title separators preserve the same
+  slug and verify individual decisions against the full content digest. Equivalent title separators preserve the same
   binding tests. Keep the two-hour opportunities and cap local backoff at 90 minutes.
 - Protect database reads by batching waiting scopes before dispatch. Confirm immutable
   heads through SQL, separate service contention from upstream failures, and verify
@@ -360,7 +378,7 @@ uses the actual daily dependencies and retains source revision vetoes. See
   Rehearse the [capacity check](../deployment/source-storage.md#pre-exposure-capacity-check)
   on authorized isolated infrastructure before exposure.
 - Before any activation, obtain independent review, observe hosted CI including PostgreSQL
-  (O4), resolve municipal decisions and rehearse the [release sequence](../deployment/render-runbook.md#durable-release-sequence).
+  (O4), check for new pending items and rehearse the [release sequence](../deployment/render-runbook.md#durable-release-sequence).
   No deployment, hosted configuration change, extension publication or scheduling activation here.
 
 ## Non-goals
@@ -382,13 +400,14 @@ uses the actual daily dependencies and retains source revision vetoes. See
 - [x] No duplicate or lost collections where two editions meet.
 - [x] Redirects are followed only to the identical document on an approved host over HTTPS.
 - [x] Every existing setting, opt-in and disclosure survives, in all four languages.
-- [x] `announcementsReviewedThrough` unchanged, and the earliest value is the one reported.
+- [x] `announcementsReviewedThrough` changes only by owner decision. Report the earliest applicable date.
 - [x] Durable storage, atomic publication and revision history exercised locally through the API.
 - [x] Independent Phase 4 closure review.
 - [x] Local scheduled refresh implementation and verification — Phase 5.
 - [x] Independent Phase 5 closure review.
 - [x] Independent Phase 6 Revision 2 closure review for the local commit.
-- [ ] Independent F3 follow-up review.
+- [x] Independent F3 follow-up review.
+- [ ] Independent review of the implementation of the twelve owner decisions.
 - [ ] Authorized hosted verification and cutover.
 
 ### Added by the independent review of Phase 2 (2026-12-18)

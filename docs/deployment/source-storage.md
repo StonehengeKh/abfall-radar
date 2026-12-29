@@ -185,7 +185,12 @@ period, exact allowlisted locations, MIME types, time zone, mapping and declared
 Add the evidence and new stable edition IDs to the provider catalogue. Retain the previous
 year through overlap. For household changes independently review and transcribe the published
 parity and table, pins, period and replacement authority. Never derive them from last year.
-Keep `announcementsReviewedThrough` at 2026-09-23 until a person reviews new evidence.
+Keep `announcementsReviewedThrough` at 2026-12-19 until a further owner decision.
+The [owner decisions](../tasks/AR-010-automated-source-refresh.md#owner-decisions-on-municipal-announcements)
+advance household declaration 1 to 2 on schema 003. No new migration is needed.
+Activate with the new writer. A compatible older reader sees the stored date.
+Keep older publishers stopped during rollback. They cannot reverse declaration 2.
+The metadata transition alone does not attest or extend the life of either edition.
 Increment `calendarRevision` or `household.revision` in
 `apps/api/src/sources/registration.ts` with the corresponding code change. Include tests and
 independent review. Record the new aggregate digest against that serial in `policy.test.ts`.

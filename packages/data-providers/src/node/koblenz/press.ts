@@ -1,6 +1,7 @@
 import type { DiscoverySource } from '../discovery';
 import { attributeOf, type HtmlElement, isHiddenElement } from '../html/document';
 import { KOBLENZ_HOUSEHOLD_EDITIONS } from './household-rules';
+import { legacyListings, reviewedNotices } from './press-history';
 import { digest, main, origin, problem, textOf, under } from './publication';
 
 const pressPath = '/presse/';
@@ -152,9 +153,14 @@ const noticeDigest = (html: string) => {
   return digest(JSON.stringify([digest(content), references]));
 };
 
-// A reviewed item is one exact text at a stable municipal slug, even if it
-// moves to the archive. A changed article needs a new, explicit decision.
-const reviewedNotices: readonly { slug: string; sha256: string; decision: string }[] = [];
+// Archive placement may change. An explicit new publication day, a different
+// identity or a changed body must never inherit an earlier decision.
+const decisions = new Map(reviewedNotices.map((notice) => [notice.slug, notice]));
+export const matchesReview = (slug: string, date: string, hash: string) => {
+  const decision = decisions.get(slug);
+  return decision?.sha256 === hash && decision.publishedOn === date;
+};
+
 export const press: DiscoverySource = {
   id: 'press',
   url: origin + pressPath,
@@ -175,8 +181,9 @@ export const press: DiscoverySource = {
     for (const issue of unresolved) {
       const path = issue.match(/human review required (\/presse\/[^ ]+)/)?.[1];
       const slug = path && identity.exec(path)?.[1];
-      if (slug && !reviewedNotices.some((r) => r.slug === slug && issue.endsWith(`(${r.sha256})`)))
-        pending.set(slug, issue);
+      if (!slug) continue;
+      const [, date, hash] = issue.match(/\[(\d{4}-\d{2}-\d{2})\] \(([0-9a-f]{64})\)$/) ?? [];
+      if (!date || !hash || !matchesReview(slug, date, hash)) pending.set(slug, issue);
     }
     const issues: string[] = [],
       evidence: string[] = [];
@@ -204,19 +211,23 @@ export const press: DiscoverySource = {
         if (!slug) return problem('invalid article identity');
         const prior = articles.get(slug);
         if (prior && prior.path !== path) return problem('conflicting press destinations');
-        const date = datePrefix ?? slug.slice(0, 10);
-        if (!prior || prior.date < date) articles.set(slug, { path, date });
+        const date = datePrefix ?? decisions.get(slug)?.publishedOn ?? slug.slice(0, 10);
+        if (prior && prior.date !== date) return problem('conflicting press publication dates');
+        articles.set(slug, { path, date });
       }
       if (articles.size === before) return problem('repeated or empty press page');
     }
 
+    // The cutoff records human progress. It cannot authorize an unknown article
+    // dated before it, even on the first crawl after a release.
     const current = [...articles]
       .filter(
         ([slug, { date }]) =>
           date > review ||
           slug.slice(0, 10) > review ||
           pending.has(slug) ||
-          reviewedNotices.some((r) => r.slug === slug),
+          decisions.has(slug) ||
+          !legacyListings.has(`${date}:${slug}`),
       )
       .sort(([a], [b]) => b.localeCompare(a));
     for (const [slug, { path, date }] of current.slice(0, 64)) {
@@ -224,7 +235,7 @@ export const press: DiscoverySource = {
         const body = await read(under(path, pressPath).href, 'text/html');
         const hash = noticeDigest(body);
         evidence.push(`${slug} ${hash}`);
-        if (reviewedNotices.some((r) => r.slug === slug && r.sha256 === hash)) pending.delete(slug);
+        if (matchesReview(slug, date, hash)) pending.delete(slug);
         else pending.set(slug, `human review required ${path} [${date}] (${hash})`);
       } catch {
         incomplete = true;

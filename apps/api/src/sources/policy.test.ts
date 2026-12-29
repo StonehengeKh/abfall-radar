@@ -31,7 +31,7 @@ describe('publication opportunities', () => {
       1: '141204822fba58ba287adfc97b219d7e36199595fe3dd1f070e635d3c1b31bf2',
     });
     expect({ [registration.household.revision]: householdCode().fingerprint }).toEqual({
-      1: 'f5eccb92ee264f8f4f35320bb7ff15b6dee3de27f57c7d124d91dc253cebaec5',
+      2: '902093a175a1f5c09490c52e2e88c55a81fce7d77c11f7773ef9d91668c928eb',
     });
   });
   it('leaves room for a missed two-hour opportunity without extending the six-hour TTL', () => {

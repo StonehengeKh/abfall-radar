@@ -95,7 +95,7 @@ describe('municipal discovery', () => {
     for (const source of koblenzDiscovery.filter((s) => !s.catalogue)) {
       const facts =
         source.id === 'press'
-          ? ['/presse/2026-09-24-first/', '/presse/2026-09-23-reviewed/']
+          ? ['/presse/2026-12-20-first/', '/presse/2026-08-28-dessauer-strasse/']
           : ['/future.pdf'];
       let reads = 0;
       const r = await source.inspect(facts, async () => {

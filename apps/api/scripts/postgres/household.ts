@@ -27,7 +27,7 @@ export const exerciseHousehold = async ({ writer, reader, readUrl }: Cluster) =>
     );
     assert(
       rules.editions.every(
-        (e) => e.announcementsReviewedThrough === '2026-09-23' && e.verification === 'unverified',
+        (e) => e.announcementsReviewedThrough === '2026-12-19' && e.verification === 'unverified',
       ),
     );
     let stamp = Date.parse(now) + 6 * 3600000 - 1;

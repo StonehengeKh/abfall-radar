@@ -9,13 +9,17 @@ import {
 const release = process.env.TEST_RELEASE;
 const { registration } = await import('../../src/sources/registration');
 if (['review', 'duplicate', 'addhh', 'rules'].includes(release ?? ''))
-  Object.assign(registration.household, { revision: 2 });
+  Object.assign(registration.household, { revision: 3 });
 if (['retire', 'attr', 'add', 'location'].includes(release ?? ''))
   Object.assign(registration, { calendarRevision: 2 });
 const editions = KOBLENZ_HOUSEHOLD_EDITIONS;
 const last = editions.at(-1);
 const pins = KOBLENZ_EDITION_SOURCES.at(-1);
 assert(last && pins);
+if (release === 'before-owner-review') {
+  Object.assign(registration.household, { revision: 1 });
+  for (const e of editions) Object.assign(e, { announcementsReviewedThrough: '2026-09-23' });
+}
 if (release === 'pins' || release === 'rules') {
   const { createHash } = await import('node:crypto');
   for (const pin of KOBLENZ_EDITION_SOURCES)

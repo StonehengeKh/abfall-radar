@@ -272,7 +272,8 @@ official index layouts, identity checks and constrained child locations. In the 
 targets, `transport.ts` bounds requests, `discovery.ts` records index observations and
 `runner.ts` coordinates a single sweep. `.github/workflows/source-refresh.yml` runs the
 existing CLI without migrating. Application reads never start a sweep. The provider owns
-archive navigation and reviewed notice hashes in `koblenz/press.ts`. Shared municipal
+archive navigation and notice matching in `koblenz/press.ts`. Its `press-history.ts`
+records the owner's decisions and the separate legacy index membership. Shared municipal
 markup checks live in `koblenz/publication.ts`. The provider binds listing identities. The scheduler
 distinguishes successful advisory findings from blocked evidence and technical failures.
 `sources/readiness.ts` checks indexed PostgreSQL heads and a real calendar projection at
